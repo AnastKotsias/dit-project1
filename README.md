@@ -47,11 +47,9 @@ components without requiring the image data sets.
 `cv::Mat` immediately. Descriptor storage, sampling, k-means, nearest-center
 assignment and every distance computation are implemented in this project.
 
-**Eigen use.** As the Assignment 2 description allows, Eigen is used only for
-the SVD of the DLT matrix (`Eigen::JacobiSVD` with `ComputeFullV`, in
-`estimate_homography`, [src/geometry/homography.cpp](src/geometry/homography.cpp)). Building the
-DLT matrix, point normalization, denormalization, the degeneracy and numerical
-checks, descriptor matching and RANSAC are implemented in this project.
+**Eigen use.** Eigen is used only by the second assignment, for the SVD and a
+few basic matrix operations of the homography code
+([README2.md §1](README2.md#1-requirements-and-build)).
 
 **Parallelism.** OpenMP parallelises only the image preprocessing, one image per
 iteration: SIFT extraction of the training images and of the HPatches/MIRFlickr/query
