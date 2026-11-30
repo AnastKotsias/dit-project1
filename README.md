@@ -200,7 +200,7 @@ of the run made with `-S 500 -seed 1`.
 │       ├── exact.cpp, lsh.cpp, hypercube.cpp, ivfflat.cpp, ivfpq.cpp
 │       └── output.cpp           evaluateAndWriteResults
 ├── tests/
-│   └── unit_tests.cpp           unit tests (k-means, distances, exact search, paths), run by "make test"
+│   └── unit_tests.cpp           unit tests of both assignments, run by "make test"
 └── results/                     output of the final experiment run
 ```
 

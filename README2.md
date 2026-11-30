@@ -382,16 +382,22 @@ the time lines.
 `make test` runs the unit tests ([tests/unit_tests.cpp](tests/unit_tests.cpp)).
 For `verify` they cover:
 
-- **DLT:** the identity and the translation `(x, y) ↦ (x + 20, y + 10)`,
-  projective homographies, repeated and collinear points, non-invertible
-  matrices, projection near infinity;
+- **local features:** keypoint/descriptor alignment, the image size, byte
+  storage against OpenCV's values, extraction once per image, the cache files;
+- **matching:** `ρ` against `ρ²`, ties, fewer than two descriptors, the
+  largest distance;
+- **DLT:** the identity and the translation `(x, y) ↦ (x + 20, y + 10)`, a
+  refit with collinear and repeated inliers, a non-invertible estimate, a
+  zero normalization distance, projection near infinity;
+- **degeneracy:** repeated points, collinear and near-collinear triples in
+  one image, final inliers collapsed onto a few candidate points;
 - **RANSAC:** five correct matches of the translation plus two wrong ones,
-  degenerate samples, the adaptive limit, same seed → same result;
-- **matching:** `ρ` against `ρ²`, ties, the largest distance, a brute-force
-  reference;
-- **reranking, evaluation and output:** tie-breaks, failed candidates,
-  ground-truth parsing, corner error, rates, short rankings, `NA` and `-`;
-- **command line:** every `verify` option.
+  all-collinear matches, same seed → same result;
+- **verification and reranking:** matching and RANSAC of a `TopC` list,
+  tie-breaks, failed candidates, the match-count ranking;
+- **evaluation and output:** ground-truth parsing, corner error, relevant
+  pairs outside `TopC` or below rank 10, rates, `NA` and `-`;
+- **command line:** defaults and rejected values of the `verify` options.
 
 ## 5. Experimental study
 
