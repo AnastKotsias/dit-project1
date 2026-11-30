@@ -80,6 +80,53 @@ std::size_t adaptive_limit(std::size_t current_limit,
     return std::min(current_limit, required);
 }
 
+// four distinct match indices, drawn uniformly
+std::vector<std::size_t> draw_sample(std::size_t match_count,
+                                     std::mt19937_64& generator) {
+    std::vector<std::size_t> sample_indices;
+    sample_indices.reserve(kMinimumSampleSize);
+    std::uniform_int_distribution<std::size_t> distribution(0, match_count - 1);
+    while(sample_indices.size() < kMinimumSampleSize) {
+        const std::size_t index = distribution(generator);
+        if(std::find(sample_indices.begin(), sample_indices.end(), index) ==
+           sample_indices.end())
+            sample_indices.push_back(index);
+    }
+    return sample_indices;
+}
+
+// (p_i, p'_i) of the chosen matches, for normalized DLT
+std::vector<PointCorrespondence> correspondences_of(
+    const std::vector<DescriptorMatch>& matches,
+    const std::vector<std::size_t>& indices) {
+    std::vector<PointCorrespondence> correspondences;
+    correspondences.reserve(indices.size());
+    for(const std::size_t index : indices)
+        correspondences.push_back({matches[index].query_point,
+                                   matches[index].candidate_point});
+    return correspondences;
+}
+
+// e_i(H) of all M matches, inliers e_i(H) < tau
+struct MatchScores {
+    std::vector<double> errors;
+    std::vector<std::size_t> inliers;
+};
+
+MatchScores score_matches(const std::vector<DescriptorMatch>& matches,
+                          const Matrix3& homography, double tau) {
+    MatchScores scores;
+    scores.errors.reserve(matches.size());
+    scores.inliers.reserve(matches.size());
+    for(std::size_t index = 0; index < matches.size(); ++index) {
+        const double error = reprojection_error(matches[index], homography);
+        scores.errors.push_back(error);
+        if(error < tau)
+            scores.inliers.push_back(index);
+    }
+    return scores;
+}
+
 }  // namespace
 
 HomographyResult estimate_homography_ransac(
@@ -99,68 +146,40 @@ HomographyResult estimate_homography_ransac(
     if(matches.size() < kMinimumSampleSize)
         return failure;
 
+    constexpr double infinity = std::numeric_limits<double>::infinity();
     std::mt19937_64 generator(config.seed);
     // the adaptive limit can only reduce the configured maximum
     std::size_t trial_limit = config.maximum_trials;
     bool has_best = false;
     HomographyResult best;
-    double best_median = std::numeric_limits<double>::infinity();
 
     // each iteration proposes one homography hypothesis
     for(std::size_t trial = 0; trial < trial_limit; ++trial) {
-        // sample four distinct accepted matches without replacement
-        std::vector<std::size_t> sample_indices;
-        sample_indices.reserve(kMinimumSampleSize);
-        std::uniform_int_distribution<std::size_t> distribution(
-            0, matches.size() - 1);
-        while(sample_indices.size() < kMinimumSampleSize) {
-            const std::size_t index = distribution(generator);
-            if(std::find(sample_indices.begin(), sample_indices.end(), index) ==
-               sample_indices.end())
-                sample_indices.push_back(index);
-        }
-
-        // convert the sampled matches to point correspondences for normalized DLT
-        std::vector<PointCorrespondence> sample;
-        sample.reserve(kMinimumSampleSize);
-        for(const std::size_t index : sample_indices)
-            sample.push_back({matches[index].query_point,
-                              matches[index].candidate_point});
-        // degenerate samples still count as trials
+        const auto sample =
+            correspondences_of(matches, draw_sample(matches.size(), generator));
+        // degenerate samples and invalid H still count as trials
         if(is_degenerate_sample(sample))
             continue;
         const auto hypothesis = estimate_homography(sample);
-        // numerically invalid hypothesis
         if(!hypothesis.valid)
             continue;
 
-        // classify every original match using the strict error threshold
-        std::vector<double> errors;
-        errors.reserve(matches.size());
-        std::vector<std::size_t> inliers;
-        inliers.reserve(matches.size());
-        for(std::size_t index = 0; index < matches.size(); ++index) {
-            const double error = reprojection_error(matches[index],
-                                                    hypothesis.matrix);
-            errors.push_back(error);
-            if(error < config.tau)
-                inliers.push_back(index);
-        }
-        const auto median = median_inlier_error(errors, inliers);
-        // maximize consensus first, then minimize the inlier median
-        bool better = !has_best || inliers.size() > best.inlier_indices.size();
-        if(has_best && inliers.size() == best.inlier_indices.size()) {
-            better = median.value_or(std::numeric_limits<double>::infinity()) <
-                      best_median;
-        }
+        auto scores = score_matches(matches, hypothesis.matrix, config.tau);
+        const auto median = median_inlier_error(scores.errors, scores.inliers);
+        // more inliers, or as many with a smaller median
+        const std::size_t count = scores.inliers.size();
+        const std::size_t best_count = best.inlier_indices.size();
+        const bool better =
+            !has_best || count > best_count ||
+            (count == best_count &&
+             median.value_or(infinity) < best.median_error.value_or(infinity));
         if(!better)
             continue;
 
         has_best = true;
         best = hypothesis;
-        best.inlier_indices = std::move(inliers);
+        best.inlier_indices = std::move(scores.inliers);
         best.median_error = median;
-        best_median = median.value_or(std::numeric_limits<double>::infinity());
         if(config.adaptive)
             // improve the stopping bound only after a better hypothesis
             trial_limit = adaptive_limit(trial_limit, best.inlier_indices.size(),
@@ -172,46 +191,25 @@ HomographyResult estimate_homography_ransac(
     if(!has_best || best.inlier_indices.size() < kMinimumSampleSize)
         return failure;
 
-    // refit only from the best hypothesis's inliers
-    // inliers may repeat points, no degeneracy check
-    std::vector<PointCorrespondence> refit_correspondences;
-    refit_correspondences.reserve(best.inlier_indices.size());
-    for(const std::size_t index : best.inlier_indices)
-        refit_correspondences.push_back(
-            {matches[index].query_point, matches[index].candidate_point});
-    const auto refit = estimate_homography(refit_correspondences);
-    // the consensus set may still be numerically unsuitable for refitting
+    // refit only from the m inliers, no degeneracy check
+    const auto refit =
+        estimate_homography(correspondences_of(matches, best.inlier_indices));
     if(!refit.valid)
         return failure;
 
-    // recompute errors for all original matches after refitting
-    std::vector<double> final_errors;
-    final_errors.reserve(matches.size());
-    std::vector<std::size_t> final_inliers;
-    final_inliers.reserve(matches.size());
-    for(std::size_t index = 0; index < matches.size(); ++index) {
-        const double error = reprojection_error(matches[index], refit.matrix);
-        final_errors.push_back(error);
-        if(error < config.tau)
-            final_inliers.push_back(index);
-    }
-    // preserve the assignment's minimum-valid-inlier requirement
-    if(final_inliers.size() < kMinimumSampleSize)
+    // final inliers: all M matches again, under the refit H
+    auto final_scores = score_matches(matches, refit.matrix, config.tau);
+    if(final_scores.inliers.size() < kMinimumSampleSize)
         return failure;
-    // many matches to one candidate keypoint: refit H collapses the query onto it
-    // degenerate estimate, not a valid homography
-    std::vector<PointCorrespondence> final_correspondences;
-    final_correspondences.reserve(final_inliers.size());
-    for(const std::size_t index : final_inliers)
-        final_correspondences.push_back(
-            {matches[index].query_point, matches[index].candidate_point});
-    if(!has_four_distinct_points(final_correspondences))
+    // many matches onto one candidate keypoint collapse the refit H
+    if(!has_four_distinct_points(
+            correspondences_of(matches, final_scores.inliers)))
         return failure;
 
     HomographyResult result = refit;
-    result.inlier_indices = std::move(final_inliers);
-    result.median_error = median_inlier_error(final_errors,
-                                              result.inlier_indices);
+    result.median_error =
+        median_inlier_error(final_scores.errors, final_scores.inliers);
+    result.inlier_indices = std::move(final_scores.inliers);
     return result;
 }
 
