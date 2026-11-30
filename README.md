@@ -201,7 +201,9 @@ of the run made with `-S 500 -seed 1`.
 │       └── output.cpp           evaluateAndWriteResults
 ├── tests/
 │   └── unit_tests.cpp           unit tests of both assignments, run by "make test"
-└── results/                     output of the final experiment run
+├── scripts/                     experiment driver and result collection of the second assignment (README2.md §5)
+├── report/report2.pdf           experimental report of the second assignment
+└── results/                     outputs of the experiment runs (experiment.md: first assignment, verify/: second)
 ```
 
 Headers expose small interfaces and hide the implementation (the search classes

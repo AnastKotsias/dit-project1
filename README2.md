@@ -401,13 +401,17 @@ For `verify` they cover:
 
 ## 5. Experimental study
 
-The results and their discussion are in the PDF report. All runs are made by
+The results and their discussion are in the report,
+[report/report2.pdf](report/report2.pdf). All runs are made by
 [`scripts/verify_experiments.sh`](scripts/verify_experiments.sh)
 (`validation`, `validation-grid` or `test`), and
 [`scripts/collect_results.py`](scripts/collect_results.py) collects their
 summaries into [results/verify/summary.md](results/verify/summary.md) and
-`summary.csv`. All runs use `-vocab 256 -S 500 -seed 1` and `p = 0.99`. Each
-method uses its parameters selected on validation in the first assignment:
+`summary.csv`. [`scripts/report_tables.py`](scripts/report_tables.py) turns
+`summary.csv` and the run outputs into the LaTeX tables and figures of the
+report, in `report/generated/` (generated, not tracked). All runs use
+`-vocab 256 -S 500 -seed 1` and `p = 0.99`. Each method uses its parameters
+selected on validation in the first assignment:
 
 | Method | Parameters |
 |---|---|
@@ -425,7 +429,7 @@ method uses its parameters selected on validation in the first assignment:
    pair `(Q, I)` is verified the same way whatever method retrieved it (§4.5).
 3. **Selection.** The highest accurate rate at 5 px averaged over both `D`,
    then the lowest mean corner error: **`ρ = 0.8`, `τ = 5`, `Tmax = 5000`,
-   adaptive 0**. It is also the best on each `D` alone, and costs about 26%
+   adaptive 0**. It is also the best on each `D` alone, and costs about 27%
    more `T_verify` than `ρ = 0.75, τ = 5, Tmax = 2000` for +0.022 accurate
    rate. Adaptive stopping saved time but ended on less accurate homographies.
 4. **Grid** (`validation-grid` and `test`): the selected configuration for
