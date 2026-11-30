@@ -26,9 +26,8 @@ struct LocalFeatureSet {
     std::size_t height = 0;
 };
 
-// Reads an image in grayscale and extracts SIFT keypoint coordinates together
-// with the descriptors in the same row order. The image size is kept for the
-// corner error, also when no descriptors are found.
+// grayscale SIFT keypoints and descriptors in the same row order
+// image size kept for the corner error, also without descriptors
 // descriptor values copied as bytes without loss
 // throws if a value is not a whole number 0..255
 LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path);

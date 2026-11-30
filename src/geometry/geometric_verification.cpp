@@ -51,6 +51,7 @@ std::size_t adaptive_limit(std::size_t current_limit,
                            std::size_t match_count,
                            double confidence,
                            std::size_t completed_trials) {
+    // w = m / M
     const double inlier_ratio =
         static_cast<double>(inlier_count) / static_cast<double>(match_count);
     // zero inliers provide no estimate of the probability of a clean sample
@@ -153,7 +154,7 @@ HomographyResult estimate_homography_ransac(
     bool has_best = false;
     HomographyResult best;
 
-    // each iteration proposes one homography hypothesis
+    // one hypothesis per trial, stops once t reaches T_limit, which can shrink
     for(std::size_t trial = 0; trial < trial_limit; ++trial) {
         const auto sample =
             correspondences_of(matches, draw_sample(matches.size(), generator));

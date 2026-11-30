@@ -18,7 +18,7 @@ constexpr double kMinimumProjectionDenominator = 1e-12;
 constexpr double kMinimumMeanDistance = 1e-8;
 // minimum accepted squared distance between distinct points
 constexpr double kMinimumPointSeparationSquared = 1e-10;
-// minimum normalized triangle area for non-collinearity
+// epsilon_col, minimum eta = |(b - a) x (c - a)| / L^2
 constexpr double kMinimumCollinearity = 1e-4;
 // epsilon_rank, minimum sigma3 / sigma1 of H
 constexpr double kMinimumHomographySingularValueRatio = 1e-12;
@@ -88,6 +88,7 @@ Eigen::Matrix3d inverse_normalization_matrix(const Normalization& normalization)
     return transform;
 }
 
+// |(b - a) x (c - a)| = |(bx - ax)(cy - ay) - (by - ay)(cx - ax)|
 double triangle_cross_product(const Point2& first, const Point2& second,
                               const Point2& third) {
     return std::abs((second[0] - first[0]) * (third[1] - first[1]) -
@@ -143,6 +144,7 @@ bool has_collinear_triple(const std::vector<Point2>& points) {
     return false;
 }
 
+// every point on the line of the first two, eta < epsilon_col
 bool all_points_collinear(const std::vector<Point2>& points) {
     if(points.size() < 3)
         return true;
@@ -298,7 +300,7 @@ HomographyResult estimate_homography(
     // every element of H finite, no NaN or Inf
     if(!homography.allFinite())
         return result;
-    // σ3 / σ1 > epsilon_rank
+    // sigma3 / sigma1 > epsilon_rank
     if(!is_invertible_homography(homography))
         return result;
 
@@ -334,7 +336,7 @@ std::optional<Point2> project_point(const Matrix3& homography,
         std::sqrt(point[0] * point[0] + point[1] * point[1] + 1.0);
     const double minimum_denominator =
         kMinimumProjectionDenominator * row_norm * point_norm;
-    // reject points at or numerically near infinity
+    // |c| > eps_proj ||H3|| ||p~||, else at or near infinity
     if(!std::isfinite(denominator) ||
        !std::isfinite(minimum_denominator) ||
        std::abs(denominator) <= minimum_denominator) {

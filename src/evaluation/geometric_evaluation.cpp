@@ -54,7 +54,7 @@ std::optional<double> corner_error(const Matrix3& estimated,
         const auto expected = project_point(ground_truth, corner);
         if(!expected.has_value())
             throw std::runtime_error("ground truth homography does not project an image corner");
-        // pi(H a_i), checked: |c| > eps ||H_3|| ||a_i||
+        // pi(H a_i), checked: |c| > eps ||H_3|| ||a~_i||
         const auto projected = project_point(estimated, corner);
         if(!projected.has_value())
             return std::nullopt;

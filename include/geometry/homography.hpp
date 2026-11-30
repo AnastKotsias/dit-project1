@@ -10,17 +10,22 @@
 
 namespace image_search {
 
+// row-major h11..h33
 using Matrix3 = std::array<double, 9>;
 
 struct PointCorrespondence {
+    // query pixel p
     Point2 source;
+    // candidate pixel p'
     Point2 destination;
 };
 
 struct HomographyResult {
     bool valid = false;
     Matrix3 matrix{};
+    // indices into the M matches
     std::vector<std::size_t> inlier_indices;
+    // median e_i(H) of the inliers
     std::optional<double> median_error;
 };
 

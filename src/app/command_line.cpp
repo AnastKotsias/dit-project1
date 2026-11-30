@@ -265,7 +265,7 @@ VerifyArgs parse_verify_args(const std::vector<std::string>& arguments) {
     }
 
     args.search = parse_search_args(search_arguments);
-    // no default cluster count in assignment 2
+    // verify has no default cluster count
     if((args.search.method == "ivfflat" || args.search.method == "ivfpq") &&
        args.search.ivf_kclusters == -1)
         throw std::invalid_argument("-kclusters is required for ivfflat and ivfpq");

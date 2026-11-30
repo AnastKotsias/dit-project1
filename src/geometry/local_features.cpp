@@ -11,6 +11,7 @@
 namespace image_search {
 
 LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
+    // SIFT runs on the grayscale image
     cv::Mat image = cv::imread(image_path.string(), cv::IMREAD_GRAYSCALE);
     if(image.empty())
         return {{}, {}, SiftExtractionStatus::ImageUnreadable};
@@ -18,6 +19,7 @@ LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
     const auto width = static_cast<std::size_t>(image.cols);
     const auto height = static_cast<std::size_t>(image.rows);
 
+    // default parameters: nfeatures = 0 keeps every keypoint
     const auto sift = cv::SIFT::create();
     std::vector<cv::KeyPoint> keypoints;
     cv::Mat descriptors;
@@ -38,6 +40,7 @@ LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
         static_cast<std::size_t>(descriptors.rows),
         static_cast<std::size_t>(descriptors.cols));
     for(std::size_t row = 0; row < result.descriptors.rows; ++row) {
+        // pt in full-size pixels, (0,0) at the center of the top-left pixel
         result.points.push_back({
             static_cast<double>(keypoints[row].pt.x),
             static_cast<double>(keypoints[row].pt.y)});
