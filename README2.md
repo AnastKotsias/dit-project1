@@ -402,14 +402,10 @@ For `verify` they cover:
 ## 5. Experimental study
 
 The results and their discussion are in the report,
-[report/report2.pdf](report/report2.pdf). All runs are made by
-[`scripts/verify_experiments.sh`](scripts/verify_experiments.sh)
-(`validation`, `validation-grid` or `test`), and
-[`scripts/collect_results.py`](scripts/collect_results.py) collects their
-summaries into [results/verify/summary.md](results/verify/summary.md) and
-`summary.csv`. [`scripts/report_tables.py`](scripts/report_tables.py) turns
-`summary.csv` and the run outputs into the LaTeX tables and figures of the
-report, in `report/generated/` (generated, not tracked). All runs use
+[report/report2.pdf](report/report2.pdf). Run summaries are available in
+[results/verify/summary.md](results/verify/summary.md) and `summary.csv`. The
+report's LaTeX tables and figures are in `report/generated/` (generated, not
+tracked). All runs use
 `-vocab 256 -S 500 -seed 1` and `p = 0.99`. Each method uses its parameters
 selected on validation in the first assignment:
 
