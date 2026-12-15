@@ -19,6 +19,8 @@ using LocalDescriptorMatrix = Matrix<std::uint8_t>;
 
 struct LocalFeatureSet {
     std::vector<Point2> points;
+    std::vector<double> scales;
+    std::vector<double> orientations;
     LocalDescriptorMatrix descriptors;
     SiftExtractionStatus status = SiftExtractionStatus::ImageUnreadable;
     // image size in pixels, zero when unreadable

@@ -13,8 +13,11 @@ namespace image_search {
 LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
     // SIFT runs on the grayscale image
     cv::Mat image = cv::imread(image_path.string(), cv::IMREAD_GRAYSCALE);
-    if(image.empty())
-        return {{}, {}, SiftExtractionStatus::ImageUnreadable};
+    if(image.empty()) {
+        LocalFeatureSet unreadable;
+        unreadable.status = SiftExtractionStatus::ImageUnreadable;
+        return unreadable;
+    }
     // image size, needed for the corners a_i of the corner error
     const auto width = static_cast<std::size_t>(image.cols);
     const auto height = static_cast<std::size_t>(image.rows);
@@ -25,8 +28,13 @@ LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
     cv::Mat descriptors;
     sift->detectAndCompute(image, cv::noArray(), keypoints, descriptors);
 
-    if(descriptors.empty())
-        return {{}, {}, SiftExtractionStatus::NoDescriptors, width, height};
+    if(descriptors.empty()) {
+        LocalFeatureSet no_descriptors;
+        no_descriptors.status = SiftExtractionStatus::NoDescriptors;
+        no_descriptors.width = width;
+        no_descriptors.height = height;
+        return no_descriptors;
+    }
     if(descriptors.type() != CV_32F)
         throw std::runtime_error("SIFT returned descriptors that are not 32-bit floats");
     if(descriptors.rows != static_cast<int>(keypoints.size()) ||
@@ -36,6 +44,8 @@ LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
 
     LocalFeatureSet result;
     result.points.reserve(keypoints.size());
+    result.scales.reserve(keypoints.size());
+    result.orientations.reserve(keypoints.size());
     result.descriptors = LocalDescriptorMatrix(
         static_cast<std::size_t>(descriptors.rows),
         static_cast<std::size_t>(descriptors.cols));
@@ -44,6 +54,8 @@ LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
         result.points.push_back({
             static_cast<double>(keypoints[row].pt.x),
             static_cast<double>(keypoints[row].pt.y)});
+        result.scales.push_back(static_cast<double>(keypoints[row].size));
+        result.orientations.push_back(static_cast<double>(keypoints[row].angle) * CV_PI / 180.0);
         const float* source = descriptors.ptr<float>(static_cast<int>(row));
         std::uint8_t* target = result.descriptors.row(row);
         for(std::size_t column = 0; column < result.descriptors.cols; ++column) {

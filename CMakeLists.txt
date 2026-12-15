@@ -16,7 +16,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # Eigen only computes the SVD of the DLT matrix; DLT, matching and RANSAC are project code
-find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+find_package(Eigen3 REQUIRED NO_MODULE)
 
 # everything except the program entry points, shared by search, verify and the tests
 set(IMAGE_SEARCH_SOURCES
@@ -25,6 +25,7 @@ set(IMAGE_SEARCH_SOURCES
     src/data/dataset.cpp
     src/data/pipeline.cpp
     src/data/cache.cpp
+    src/data/prepare.cpp
     src/bovw/image_features.cpp
     src/bovw/kmeans.cpp
     src/bovw/vocabulary.cpp
@@ -45,7 +46,7 @@ set(IMAGE_SEARCH_SOURCES
 
 if(BUILD_SEARCH_APP)
     # OpenCV only reads images (imgcodecs) and computes SIFT descriptors (features2d)
-    find_package(OpenCV REQUIRED COMPONENTS core imgcodecs features2d)
+    find_package(OpenCV REQUIRED COMPONENTS core imgcodecs features)
 
     add_executable(search src/main.cpp src/app/experiment.cpp ${IMAGE_SEARCH_SOURCES})
 
@@ -64,7 +65,7 @@ if(BUILD_SEARCH_APP)
 endif()
 
 if(BUILD_TESTING)
-    find_package(OpenCV REQUIRED COMPONENTS core imgcodecs features2d)
+    find_package(OpenCV REQUIRED COMPONENTS core imgcodecs features)
 
     add_executable(image_search_tests tests/unit_tests.cpp ${IMAGE_SEARCH_SOURCES})
 
