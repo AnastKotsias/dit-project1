@@ -274,4 +274,48 @@ VerifyArgs parse_verify_args(const std::vector<std::string>& arguments) {
     return args;
 }
 
+PrepareArgs parse_prepare_args(const std::vector<std::string>& arguments) {
+    PrepareArgs args;
+    std::set<std::string> parsed;
+
+    for(std::size_t i = 0; i < arguments.size(); ++i) {
+        const std::string& option = arguments[i];
+        if(parsed.count(option))
+            throw std::invalid_argument("duplicate argument " + option);
+        parsed.insert(option);
+        if(i + 1 >= arguments.size())
+            throw std::invalid_argument("missing value for argument " + option);
+        const std::string& value = arguments[++i];
+
+        if(option == "-hp") args.hp_path = value;
+        else if(option == "-mir") args.mir_path = value;
+        else if(option == "-split") args.split_file = value;
+        else if(option == "-cache") args.cache_dir = value;
+        else if(option == "-S") args.max_points = parse_int(option, value);
+        else if(option == "-vocab") args.vocab_size = parse_int(option, value);
+        else if(option == "-seed") args.seed = parse_int(option, value);
+        else if(option == "-device") args.device = value;
+        else if(option == "-batch-size") args.batch_size = parse_int(option, value);
+        else
+            throw std::invalid_argument("unknown argument " + option);
+    }
+
+    if(args.hp_path.empty() || args.mir_path.empty() ||
+       args.split_file.empty() || args.cache_dir.empty())
+        throw std::invalid_argument("missing required arguments (-hp, -mir, -split, -cache)");
+    if(!std::filesystem::is_directory(args.hp_path))
+        throw std::invalid_argument("-hp is not a directory: " + args.hp_path);
+    if(!std::filesystem::is_directory(args.mir_path))
+        throw std::invalid_argument("-mir is not a directory: " + args.mir_path);
+    if(args.max_points <= 0)
+        throw std::invalid_argument("-S must be strictly positive");
+    if(args.vocab_size <= 0)
+        throw std::invalid_argument("-vocab must be strictly positive");
+    if(args.batch_size <= 0)
+        throw std::invalid_argument("-batch-size must be strictly positive");
+    if(args.device != "auto" && args.device != "cpu" && args.device != "cuda")
+        throw std::invalid_argument("-device must be auto, cpu, or cuda");
+    return args;
+}
+
 }  // namespace image_search

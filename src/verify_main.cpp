@@ -13,6 +13,7 @@
 #include "search/search.hpp"
 #include "app/search_setup.hpp"
 #include "evaluation/verification_output.hpp"
+#include "data/prepare.hpp"
 
 namespace {
 
@@ -62,6 +63,19 @@ std::vector<image_search::QueryEvaluation> verify_queries(
 }  // namespace
 
 int main(int argc, char** argv) {
+    if(argc >= 2 && std::string(argv[1]) == "prepare") {
+        try {
+            const auto args = image_search::parse_prepare_args(
+                std::vector<std::string>(argv + 2, argv + argc));
+            image_search::prepare_verification_cache(args);
+            std::cout << "prepared verification cache in " << args.cache_dir << "\n";
+            return EXIT_SUCCESS;
+        } catch(const std::exception& error) {
+            std::cerr << "error: " << error.what() << "\n";
+            return EXIT_FAILURE;
+        }
+    }
+
     image_search::VerifyArgs args;
     // parse errors print the message and stop before any image is processed
     try {

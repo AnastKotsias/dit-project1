@@ -63,11 +63,25 @@ struct VerifyArgs {
     RansacConfig ransac;
 };
 
+struct PrepareArgs {
+    std::string hp_path;
+    std::string mir_path;
+    std::string split_file;
+    std::string cache_dir;
+    int max_points = 500;
+    int vocab_size = 256;
+    int seed = 1;
+    std::string device = "auto";
+    int batch_size = 32;
+};
+
 // parses and validates the arguments of verify, without the program name
 // -C, -rho, -tau, -T, -p, -adaptive here, the rest by parse_search_args
 // -kclusters required for IVFFlat and IVFPQ, no -experiment
 // throws std::invalid_argument with the error message on invalid input
 VerifyArgs parse_verify_args(const std::vector<std::string>& arguments);
+
+PrepareArgs parse_prepare_args(const std::vector<std::string>& arguments);
 
 }  // namespace image_search
 
