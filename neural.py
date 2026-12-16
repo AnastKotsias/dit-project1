@@ -1,5 +1,4 @@
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
 
@@ -60,18 +59,10 @@ def dino_command(args):
     model = torch.hub.load("facebookresearch/dino:main", "dino_vits16")
     model = model.eval().to(device)
     output_path = manifest.parent / "dino.f32"
-
-    # Decode the images of a batch in parallel threads.
-    def load_batch(pool, start):
-        batch = images[start:start + args.batch_size]
-        return pool.map(load_image, [image["path"] for image in batch])
-
-    # The next batch is decoded while the model runs on the current one.
-    with ThreadPoolExecutor() as pool, output_path.open("wb") as stream:
-        pending = load_batch(pool, 0)
+    with output_path.open("wb") as stream:
         for start in range(0, len(images), args.batch_size):
-            tensor = torch.stack(list(pending))
-            pending = load_batch(pool, start + args.batch_size)
+            batch = images[start:start + args.batch_size]
+            tensor = torch.stack([load_image(image["path"]) for image in batch])
             with torch.inference_mode():
                 embeddings = torch.nn.functional.normalize(
                     model(tensor.to(device)), dim=-1
