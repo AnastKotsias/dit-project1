@@ -22,6 +22,7 @@ find_package(Eigen3 REQUIRED NO_MODULE)
 set(IMAGE_SEARCH_SOURCES
     src/app/command_line.cpp
     src/app/search_setup.cpp
+    src/app/python_process.cpp
     src/data/dataset.cpp
     src/data/pipeline.cpp
     src/data/cache.cpp

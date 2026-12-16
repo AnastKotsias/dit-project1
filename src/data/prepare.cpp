@@ -1,5 +1,6 @@
 #include "data/prepare.hpp"
 
+#include "app/python_process.hpp"
 #include "data/dataset.hpp"
 #include "data/pipeline.hpp"
 #include "geometry/local_features.hpp"
@@ -9,7 +10,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -141,25 +141,14 @@ void write_image(CacheWriter& writer, const CatalogEntry& entry, const CachedIma
     writer.start += count;
 }
 
-// Create a shell quote for a path, so that it can be passed to a shell command
-std::string shell_quote(const std::filesystem::path& path) {
-    const std::string value = path.string();
-    std::string quoted("\"");
-    for(char character : value) {
-        if(character == '"')
-            quoted += "\\\"";
-        else
-            quoted.push_back(character);
-    }
-    quoted.push_back('"');
-    return quoted;
-}
-
 }  // namespace
 
 // Prepare the cache for verification including RootSIFT vocabulary and DINO features
 void prepare_verification_cache(const PrepareArgs& args) {
     namespace fs = std::filesystem;
+    // checked before the long extraction
+    if(!fs::exists(kNeuralScript))
+        throw std::runtime_error(std::string(kNeuralScript) + " not found in the current directory");
     fs::create_directories(args.cache_dir);
     const fs::path cache(args.cache_dir);
 
@@ -247,26 +236,9 @@ void prepare_verification_cache(const PrepareArgs& args) {
               << hpatches_count + distractor_count << " images, " << distractor_count << " of "
               << dataset.distractor_pool.size() << " MIRFlickr images have SIFT points\n";
 
-    // Run the DINO feature extraction python script
-    const fs::path neural_script = fs::path("neural.py");
-    if(!fs::exists(neural_script))
-        throw std::runtime_error("missing neural.py; DINO extraction was not started");
-    std::string python_executable = "python3";
-    if(const char* configured_python = std::getenv("PYTHON"))
-        python_executable = configured_python;
-    else {
-        const fs::path msys_python("C:/msys64/ucrt64/bin/python.exe");
-        if(fs::exists(msys_python))
-            python_executable = msys_python.string();
-    }
-    const std::string command =
-        shell_quote(python_executable) + " " + shell_quote(neural_script) + " dino --cache " +
-        shell_quote(args.cache_dir) + " --device " + args.device +
-        " --batch-size " + std::to_string(args.batch_size);
-    std::cout << "running " << command << "\n";
-    const int result = std::system(command.c_str());
-    if(result != 0)
-        throw std::runtime_error("DINO neural.py dino failed");
+    // dino.f32, one CLS row per images.tsv line
+    run_python({"python3", kNeuralScript, "dino", "--cache", args.cache_dir,
+                "--device", args.device, "--batch-size", std::to_string(args.batch_size)});
 }
 
 }  // namespace image_search
