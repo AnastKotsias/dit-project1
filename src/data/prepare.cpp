@@ -1,45 +1,144 @@
 #include "data/prepare.hpp"
 
 #include "data/dataset.hpp"
+#include "data/pipeline.hpp"
 #include "geometry/local_features.hpp"
 #include "bovw/vocabulary.hpp"
-#include "bovw/image_features.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <random>
-#include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
-
-#include <opencv2/imgcodecs.hpp>
 
 namespace image_search {
 namespace {
 
-// RootSIFT normalization of descriptors
-DescriptorMatrix root_sift(const DescriptorMatrix& descriptors) {
-    if(descriptors.empty())
-        return descriptors;
-    DescriptorMatrix root(descriptors.rows, descriptors.cols);
+// the .f32 files hold the raw native floats
+static_assert(std::endian::native == std::endian::little, "the .f32 cache files are little-endian");
+
+// images extracted in parallel at a time, then written in catalog order
+constexpr std::size_t kPrepareBatchSize = 64;
+constexpr std::size_t kDescriptorSize = 128;
+// x, y, scale, angle in rad and the 128 RootSIFT values
+constexpr std::size_t kLocalRowSize = 4 + kDescriptorSize;
+
+// one images.tsv line before extraction
+struct CatalogEntry {
+    std::string id;
+    std::filesystem::path path;
+    // MIRFlickr images without points are left out
+    bool distractor = false;
+};
+
+// features of one catalog image, ready to write
+struct CachedImage {
+    SiftExtractionStatus status = SiftExtractionStatus::ImageUnreadable;
+    std::size_t width = 0;
+    std::size_t height = 0;
+    // m rows of kLocalRowSize values, as in local.f32
+    std::vector<float> local;
+    // the same m RootSIFT rows, for the vocabulary and the BoVW
+    DescriptorMatrix root;
+    // l2-normalized BoVW row
+    std::vector<float> bovw;
+};
+
+// images 1..6 of every sequence, id "<sequence>/<number>", absolute path
+void add_sequences(std::vector<CatalogEntry>& catalog, const std::string& hp_path,
+                   const std::vector<std::string>& sequences) {
+    for(const auto& path : get_training_image_paths(hp_path, sequences))
+        catalog.push_back({path.parent_path().filename().string() + "/" + path.stem().string(),
+                           std::filesystem::absolute(path), false});
+}
+
+// at most max_points strongest SIFT points, zero descriptors dropped with their point
+// RootSIFT r_k = sqrt(d_k / sum_l d_l), computed once here
+CachedImage extract_cached_image(const std::filesystem::path& path, int max_points) {
+    const LocalFeatureSet features = extract_sift_features(path, max_points);
+    const LocalDescriptorMatrix& descriptors = features.descriptors;
+    CachedImage image;
+    image.status = features.status;
+    image.width = features.width;
+    image.height = features.height;
+
+    // l1 norm of each descriptor, the values are non-negative
+    std::vector<std::uint32_t> sums(descriptors.rows, 0);
+    for(std::size_t row = 0; row < descriptors.rows; ++row)
+        for(std::size_t column = 0; column < kDescriptorSize; ++column)
+            sums[row] += descriptors.row(row)[column];
+    const auto kept = static_cast<std::size_t>(
+        std::count_if(sums.begin(), sums.end(), [](std::uint32_t sum) { return sum > 0; }));
+
+    image.root = DescriptorMatrix(kept, kDescriptorSize);
+    image.local.reserve(kept * kLocalRowSize);
+    std::size_t next = 0;
     for(std::size_t row = 0; row < descriptors.rows; ++row) {
-        double sum = 0.0;
-        for(std::size_t column = 0; column < descriptors.cols; ++column)
-            sum += descriptors.data[row * descriptors.cols + column];
-        if(sum <= 0.0)
+        if(sums[row] == 0)
             continue;
-        for(std::size_t column = 0; column < descriptors.cols; ++column) {
-            const double value = descriptors.data[row * descriptors.cols + column] / sum;
-            root.data[row * descriptors.cols + column] =
-                static_cast<float>(std::sqrt(std::max(value, 0.0)));
-        }
+        float* root = image.root.row(next++);
+        for(std::size_t column = 0; column < kDescriptorSize; ++column)
+            root[column] = static_cast<float>(std::sqrt(
+                static_cast<double>(descriptors.row(row)[column]) / sums[row]));
+        image.local.push_back(static_cast<float>(features.points[row][0]));
+        image.local.push_back(static_cast<float>(features.points[row][1]));
+        image.local.push_back(static_cast<float>(features.scales[row]));
+        image.local.push_back(static_cast<float>(features.orientations[row]));
+        image.local.insert(image.local.end(), root, root + kDescriptorSize);
     }
-    return root;
+    return image;
+}
+
+// BoVW counts divided by their l2 norm, a zero row without points
+std::vector<float> encode_bovw(const DescriptorMatrix& root, const DescriptorMatrix& vocabulary) {
+    std::vector<float> row(vocabulary.rows, 0.0F);
+    if(root.empty())
+        return row;
+    // fractions of the descriptors, same direction as the counts
+    const std::vector<double> histogram = compute_image_bow_histogram(root, vocabulary);
+    double squared = 0.0;
+    for(double value : histogram)
+        squared += value * value;
+    const double norm = std::sqrt(squared);
+    for(std::size_t word = 0; word < row.size(); ++word)
+        row[word] = static_cast<float>(histogram[word] / norm);
+    return row;
+}
+
+// HPatches images are queries or relevant images, a missing one is an error
+void require_readable(const CatalogEntry& entry, const CachedImage& image) {
+    if(image.status == SiftExtractionStatus::ImageUnreadable)
+        throw std::runtime_error("could not read image " + entry.path.string());
+}
+
+void write_floats(std::ofstream& file, const std::vector<float>& values) {
+    file.write(reinterpret_cast<const char*>(values.data()),
+               static_cast<std::streamsize>(values.size() * sizeof(float)));
+}
+
+// images.tsv, local.f32 and bovw.f32, one entry per image in catalog order
+struct CacheWriter {
+    std::ofstream images;
+    std::ofstream local;
+    std::ofstream bovw;
+    // first local.f32 row of the next image
+    std::uint64_t start = 0;
+};
+
+// images.tsv line "image_id path W H start m" and the m rows of local.f32
+void write_image(CacheWriter& writer, const CatalogEntry& entry, const CachedImage& image) {
+    const std::size_t count = image.root.rows;
+    writer.images << entry.id << '\t' << entry.path.string() << '\t' << image.width << '\t'
+                  << image.height << '\t' << writer.start << '\t' << count << '\n';
+    write_floats(writer.local, image.local);
+    writer.start += count;
 }
 
 // Create a shell quote for a path, so that it can be passed to a shell command
@@ -56,161 +155,97 @@ std::string shell_quote(const std::filesystem::path& path) {
     return quoted;
 }
 
-// Write a float in a file in little-endian format
-void write_f32(std::ofstream& file, float value) {
-    file.write(reinterpret_cast<const char*>(&value), sizeof(value));
-}
-
-struct CacheImage {
-    std::string id;
-    std::string path;
-};
-
-// Get the relative path of an image 
-std::string relative_id(const std::filesystem::path& hp_path,
-                        const std::filesystem::path& image_path) {
-    std::error_code error;
-    const auto relative = std::filesystem::relative(image_path, hp_path, error);
-    if(!error)
-        return relative.generic_string();
-    return image_path.generic_string();
-}
-
 }  // namespace
 
 // Prepare the cache for verification including RootSIFT vocabulary and DINO features
 void prepare_verification_cache(const PrepareArgs& args) {
     namespace fs = std::filesystem;
     fs::create_directories(args.cache_dir);
+    const fs::path cache(args.cache_dir);
 
+    // training first, the vocabulary needs only these
     const auto splits = load_dataset_splits(args.split_file);
-    const std::vector<fs::path> training_paths =
-        get_training_image_paths(args.hp_path, splits.at("train"));
-
-    std::mt19937 rng(static_cast<std::mt19937::result_type>(args.seed));
-    std::vector<DescriptorMatrix> training_descriptors;
-    training_descriptors.reserve(training_paths.size());
-
-    for(const fs::path& path : training_paths) {
-        const auto extracted = extract_sift_features(path);
-        if(extracted.status != SiftExtractionStatus::Success)
-            continue;
-        DescriptorMatrix raw(extracted.descriptors.rows, extracted.descriptors.cols);
-        std::copy(extracted.descriptors.data.begin(), extracted.descriptors.data.end(),
-                  raw.data.begin());
-        const std::size_t limit = std::min<std::size_t>(args.max_points, raw.rows);
-        DescriptorMatrix sampled(limit, raw.cols);
-        std::vector<std::size_t> indices(raw.rows);
-        std::iota(indices.begin(), indices.end(), 0);
-        std::shuffle(indices.begin(), indices.end(), rng);
-        for(std::size_t row = 0; row < limit; ++row)
-            std::copy(raw.row(indices[row]), raw.row(indices[row]) + raw.cols,
-                      sampled.row(row));
-        training_descriptors.push_back(root_sift(sampled));
-    }
-    if(training_descriptors.empty())
-        throw std::runtime_error("no RootSIFT training descriptors found");
-
-    std::cout << "training RootSIFT vocabulary from " << training_descriptors.size() << " images\n";
-    // compute the visual vocabulary from the training descriptors
-    const DescriptorMatrix vocabulary = compute_visual_vocabulary(training_descriptors, args.vocab_size, args.seed);
-
-    std::ofstream vocab_file(fs::path(args.cache_dir) / "vocab.f32",
-                             std::ios::binary | std::ios::trunc);
-    if(!vocab_file)
-        throw std::runtime_error("could not write vocab.f32");
-    for(float value : vocabulary.data)
-        write_f32(vocab_file, value);
-
-    std::vector<CacheImage> cache_images;
-    for(const fs::path& path : training_paths)
-        cache_images.push_back({relative_id(args.hp_path, path), path.string()});
-
-    // Add all validation and test images to the cache
-    const EvaluationDataset validation =
+    std::vector<CatalogEntry> catalog;
+    add_sequences(catalog, args.hp_path, splits.at("train"));
+    const std::size_t training_count = catalog.size();
+    add_sequences(catalog, args.hp_path, splits.at("validation"));
+    add_sequences(catalog, args.hp_path, splits.at("test"));
+    const std::size_t hpatches_count = catalog.size();
+    // every MIRFlickr image in ascending number
+    const EvaluationDataset dataset =
         get_evaluation_paths(args.hp_path, args.mir_path, args.split_file, "validation");
-    for(const ImageRecord& record : validation.queries)
-        cache_images.push_back({record.identifier, record.filepath});
-    for(const ImageRecord& record : validation.database)
-        cache_images.push_back({record.identifier, record.filepath});
-    const EvaluationDataset test =
-        get_evaluation_paths(args.hp_path, args.mir_path, args.split_file, "test");
-    for(const ImageRecord& record : test.queries)
-        cache_images.push_back({record.identifier, record.filepath});
-    for(const ImageRecord& record : test.database)
-        cache_images.push_back({record.identifier, record.filepath});
-    
-    // Add all distractor images to the cache
-    for(const ImageRecord& record : validation.distractor_pool) {
-        const auto features = extract_sift_features(record.filepath);
-        if(features.status == SiftExtractionStatus::Success)
-            cache_images.push_back({record.identifier, record.filepath});
+    for(const ImageRecord& record : dataset.distractor_pool)
+        catalog.push_back({record.identifier, fs::absolute(record.filepath), true});
+
+    CacheWriter writer;
+    writer.images.open(cache / "images.tsv", std::ios::trunc);
+    writer.local.open(cache / "local.f32", std::ios::binary | std::ios::trunc);
+    writer.bovw.open(cache / "bovw.f32", std::ios::binary | std::ios::trunc);
+    std::ofstream vocab_file(cache / "vocab.f32", std::ios::binary | std::ios::trunc);
+    if(!writer.images || !writer.local || !writer.bovw || !vocab_file)
+        throw std::runtime_error("could not create the cache files in " + args.cache_dir);
+
+    // training images: written now, RootSIFT kept for the vocabulary
+    std::vector<CachedImage> training(training_count);
+    parallel_for_images(0, training_count, [&](std::size_t i) {
+        training[i] = extract_cached_image(catalog[i].path, args.max_points);
+    });
+    std::vector<DescriptorMatrix> training_descriptors(training_count);
+    for(std::size_t i = 0; i < training_count; ++i) {
+        require_readable(catalog[i], training[i]);
+        write_image(writer, catalog[i], training[i]);
+        training_descriptors[i] = std::move(training[i].root);
+    }
+    training.clear();
+
+    std::cout << "training the RootSIFT vocabulary on " << training_count << " images\n";
+    const DescriptorMatrix vocabulary =
+        compute_visual_vocabulary(training_descriptors, args.vocab_size, args.seed);
+    write_floats(vocab_file, vocabulary.data);
+
+    // bovw.f32 starts with the training rows
+    std::vector<std::vector<float>> training_bovw(training_count);
+    parallel_for_images(0, training_count, [&](std::size_t i) {
+        training_bovw[i] = encode_bovw(training_descriptors[i], vocabulary);
+    });
+    for(const auto& row : training_bovw)
+        write_floats(writer.bovw, row);
+
+    // validation, test and distractors in batches, to bound the memory
+    std::size_t distractor_count = 0;
+    for(std::size_t begin = training_count; begin < catalog.size(); begin += kPrepareBatchSize) {
+        const std::size_t end = std::min(begin + kPrepareBatchSize, catalog.size());
+        std::vector<CachedImage> batch(end - begin);
+        parallel_for_images(begin, end, [&](std::size_t i) {
+            CachedImage& image = batch[i - begin];
+            image = extract_cached_image(catalog[i].path, args.max_points);
+            image.bovw = encode_bovw(image.root, vocabulary);
+        });
+        for(std::size_t i = begin; i < end; ++i) {
+            const CachedImage& image = batch[i - begin];
+            // distractors without points are excluded
+            if(catalog[i].distractor) {
+                if(image.root.empty())
+                    continue;
+                ++distractor_count;
+            } else {
+                require_readable(catalog[i], image);
+            }
+            write_image(writer, catalog[i], image);
+            write_floats(writer.bovw, image.bovw);
+        }
     }
 
-    std::cout << "caching " << cache_images.size() << " usable images (including training)\n";
-
-    // Open the files for writing: images.tsv, local.f32 and bovw.f32
-    std::ofstream images_file(fs::path(args.cache_dir) / "images.tsv",
-                              std::ios::trunc);
-    std::ofstream local_file(fs::path(args.cache_dir) / "local.f32",
-                             std::ios::binary | std::ios::trunc);
-    std::ofstream bovw_file(fs::path(args.cache_dir) / "bovw.f32",
-                            std::ios::binary | std::ios::trunc);
-    if(!images_file || !local_file || !bovw_file)
-        throw std::runtime_error("could not create assignment cache files");
-
-    std::uint64_t local_start = 0;
-    std::size_t usable = 0;
-    for(std::size_t index = 0; index < cache_images.size(); ++index) {
-        const auto features = extract_sift_features(cache_images[index].path);
-        if(features.status != SiftExtractionStatus::Success)
-            continue;
-
-        const std::size_t point_count =
-            std::min<std::size_t>(args.max_points, features.points.size());
-        const fs::path path(cache_images[index].path);
-        int width = 0;
-        int height = 0;
-        cv::Mat image = cv::imread(path.string(), cv::IMREAD_COLOR);
-        if(!image.empty()) {
-            width = image.cols;
-            height = image.rows;
-        }
-
-        DescriptorMatrix raw(point_count, 128);
-        for(std::size_t row = 0; row < point_count; ++row)
-            std::copy(features.descriptors.row(row),
-                      features.descriptors.row(row) + 128, raw.row(row));
-        const DescriptorMatrix root = root_sift(raw);
-
-        // Write the image record to images.tsv and the local features to local.f32
-        images_file << cache_images[index].id << '\t'
-                    << path.string() << '\t'
-                    << width << '\t' << height << '\t'
-                    << local_start << '\t' << point_count << '\n';
-
-        for(std::size_t row = 0; row < point_count; ++row) {
-            write_f32(local_file, static_cast<float>(features.points[row][0]));
-            write_f32(local_file, static_cast<float>(features.points[row][1]));
-            write_f32(local_file, static_cast<float>(features.scales[row]));
-            write_f32(local_file, static_cast<float>(features.orientations[row]));
-            for(std::size_t column = 0; column < 128; ++column)
-                write_f32(local_file, root.data[row * 128 + column]);
-        }
-        local_start += point_count;
-
-        // Compute the bow histogram for the current image
-        const auto bow = compute_image_bow_histogram(root, vocabulary);
-        for(double value : bow)
-            write_f32(bovw_file, static_cast<float>(value));
-        ++usable;
-    }
-
-    if(usable == 0)
-        throw std::runtime_error("no cache images with SIFT descriptors");
-
-    std::cout << "wrote images.tsv, local.f32, vocab.f32 and bovw.f32 with "
-              << usable << " images\n";
+    // flushed before python reads images.tsv
+    writer.images.close();
+    writer.local.close();
+    writer.bovw.close();
+    vocab_file.close();
+    if(!writer.images || !writer.local || !writer.bovw || !vocab_file)
+        throw std::runtime_error("could not write the cache files in " + args.cache_dir);
+    std::cout << "wrote images.tsv, local.f32, vocab.f32 and bovw.f32 for "
+              << hpatches_count + distractor_count << " images, " << distractor_count << " of "
+              << dataset.distractor_pool.size() << " MIRFlickr images have SIFT points\n";
 
     // Run the DINO feature extraction python script
     const fs::path neural_script = fs::path("neural.py");
