@@ -1,5 +1,6 @@
 #include "geometry/local_features.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <opencv2/core.hpp>
@@ -10,7 +11,8 @@
 
 namespace image_search {
 
-LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
+LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path,
+                                      int max_points) {
     // SIFT runs on the grayscale image
     cv::Mat image = cv::imread(image_path.string(), cv::IMREAD_GRAYSCALE);
     if(image.empty()) {
@@ -22,8 +24,8 @@ LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
     const auto width = static_cast<std::size_t>(image.cols);
     const auto height = static_cast<std::size_t>(image.rows);
 
-    // default parameters: nfeatures = 0 keeps every keypoint
-    const auto sift = cv::SIFT::create();
+    // nfeatures = max_points keeps the strongest responses, 0 keeps every keypoint
+    const auto sift = cv::SIFT::create(max_points);
     std::vector<cv::KeyPoint> keypoints;
     cv::Mat descriptors;
     sift->detectAndCompute(image, cv::noArray(), keypoints, descriptors);
@@ -42,13 +44,17 @@ LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path) {
         throw std::runtime_error("SIFT keypoints and descriptors are misaligned");
     }
 
+    // OpenCV also keeps ties with the last response, the strongest come first
+    std::size_t kept = keypoints.size();
+    if(max_points > 0)
+        kept = std::min(kept, static_cast<std::size_t>(max_points));
+
     LocalFeatureSet result;
-    result.points.reserve(keypoints.size());
-    result.scales.reserve(keypoints.size());
-    result.orientations.reserve(keypoints.size());
+    result.points.reserve(kept);
+    result.scales.reserve(kept);
+    result.orientations.reserve(kept);
     result.descriptors = LocalDescriptorMatrix(
-        static_cast<std::size_t>(descriptors.rows),
-        static_cast<std::size_t>(descriptors.cols));
+        kept, static_cast<std::size_t>(descriptors.cols));
     for(std::size_t row = 0; row < result.descriptors.rows; ++row) {
         // pt in full-size pixels, (0,0) at the center of the top-left pixel
         result.points.push_back({

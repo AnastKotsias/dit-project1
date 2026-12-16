@@ -31,8 +31,10 @@ struct LocalFeatureSet {
 // grayscale SIFT keypoints and descriptors in the same row order
 // image size kept for the corner error, also without descriptors
 // descriptor values copied as bytes without loss
+// max_points > 0 keeps the max_points strongest responses, 0 keeps all
 // throws if a value is not a whole number 0..255
-LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path);
+LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path,
+                                      int max_points = 0);
 
 }  // namespace image_search
 

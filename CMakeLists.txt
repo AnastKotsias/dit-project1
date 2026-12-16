@@ -46,7 +46,7 @@ set(IMAGE_SEARCH_SOURCES
 
 if(BUILD_SEARCH_APP)
     # OpenCV only reads images (imgcodecs) and computes SIFT descriptors (features2d)
-    find_package(OpenCV REQUIRED COMPONENTS core imgcodecs features)
+    find_package(OpenCV REQUIRED COMPONENTS core imgcodecs features2d)
 
     add_executable(search src/main.cpp src/app/experiment.cpp ${IMAGE_SEARCH_SOURCES})
 
@@ -65,7 +65,7 @@ if(BUILD_SEARCH_APP)
 endif()
 
 if(BUILD_TESTING)
-    find_package(OpenCV REQUIRED COMPONENTS core imgcodecs features)
+    find_package(OpenCV REQUIRED COMPONENTS core imgcodecs features2d)
 
     add_executable(image_search_tests tests/unit_tests.cpp ${IMAGE_SEARCH_SOURCES})
 

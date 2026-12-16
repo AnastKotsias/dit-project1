@@ -2,6 +2,7 @@
 #define PIPELINE_HPP
 
 #include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <optional>
 #include <random>
@@ -17,6 +18,35 @@ namespace image_search {
 
 // SIFT extraction runs in parallel with OpenMP when available, one image per iteration
 // the results are identical to a serial run, whatever the number of threads
+
+#ifdef _OPENMP
+// OMP_NUM_THREADS if the user set it, otherwise a capped default
+int preprocessing_threads();
+#endif
+
+// runs work(i) for every i in [begin, end), in parallel when built with OpenMP
+// only image preprocessing runs here, searches are always single-threaded
+// exceptions cannot leave an OpenMP loop, so they are stored and the one with the lowest index is rethrown
+template <typename Work>
+void parallel_for_images(std::size_t begin, std::size_t end, const Work& work) {
+    const auto count = static_cast<std::ptrdiff_t>(end - begin);
+    std::vector<std::exception_ptr> errors(end - begin);
+#ifdef _OPENMP
+    // dynamic scheduling, since images differ in size and number of keypoints
+#pragma omp parallel for schedule(dynamic) num_threads(preprocessing_threads())
+#endif
+    for(std::ptrdiff_t offset = 0; offset < count; ++offset) {
+        try {
+            work(begin + static_cast<std::size_t>(offset));
+        } catch(...) {
+            errors[static_cast<std::size_t>(offset)] = std::current_exception();
+        }
+    }
+    for(const auto& error : errors) {
+        if(error)
+            std::rethrow_exception(error);
+    }
+}
 
 // sampled training descriptors together with a report of the images that failed
 struct TrainingDescriptorResult {
