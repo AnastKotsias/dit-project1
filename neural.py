@@ -126,8 +126,9 @@ def lightglue_command(args):
     device = choose_device(args.device)
     matcher = LightGlue(features="sift").eval().to(device)
 
-    with Path(args.pairs).open(encoding="utf-8") as pairs_file, \
-            Path(args.out).open("w", encoding="utf-8", newline="\n") as output:
+    # Read and check every pair before any matching.
+    pairs = []
+    with Path(args.pairs).open(encoding="utf-8") as pairs_file:
         for line_number, line in enumerate(pairs_file, start=1):
             fields = line.rstrip("\r\n").split("\t")
             if len(fields) != 3:
@@ -139,7 +140,16 @@ def lightglue_command(args):
                 raise RuntimeError(
                     "unknown image ID in pairs.tsv line {}".format(line_number)
                 )
+            pairs.append((query_id, target_id))
 
+    # Untimed trial call on a pair with points, so no pair time includes the setup.
+    for query_id, target_id in pairs:
+        if catalog[query_id]["count"] > 0 and catalog[target_id]["count"] > 0:
+            match_pair(catalog[query_id], catalog[target_id], matcher, device, rows)
+            break
+
+    with Path(args.out).open("w", encoding="utf-8", newline="\n") as output:
+        for query_id, target_id in pairs:
             matches, elapsed_ms = match_pair(
                 catalog[query_id], catalog[target_id], matcher, device, rows
             )
