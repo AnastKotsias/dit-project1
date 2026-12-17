@@ -9,7 +9,7 @@
 
 namespace image_search {
 
-// command-line options of search, also accepted by verify
+// command-line options of search
 struct SearchArgs {
     std::string hp_path;
     std::string mir_path;
@@ -51,18 +51,6 @@ struct SearchArgs {
 // throws std::invalid_argument with the error message on invalid input
 SearchArgs parse_search_args(const std::vector<std::string>& arguments);
 
-// command-line options of verify
-struct VerifyArgs {
-    // options of search and of the selected method
-    SearchArgs search;
-    // candidate images C (-C), at least 10
-    std::size_t candidate_count = 50;
-    // Lowe ratio rho (-rho), d1 < rho d2
-    double rho = 0.8;
-    // -tau, -T, -p, -adaptive; seed from -seed
-    RansacConfig ransac;
-};
-
 struct PrepareArgs {
     std::string hp_path;
     std::string mir_path;
@@ -75,13 +63,55 @@ struct PrepareArgs {
     int batch_size = 32;
 };
 
-// parses and validates the arguments of verify, without the program name
-// -C, -rho, -tau, -T, -p, -adaptive here, the rest by parse_search_args
-// -kclusters required for IVFFlat and IVFPQ, no -experiment
-// throws std::invalid_argument with the error message on invalid input
-VerifyArgs parse_verify_args(const std::vector<std::string>& arguments);
-
 PrepareArgs parse_prepare_args(const std::vector<std::string>& arguments);
+
+// command-line options of verify run
+struct RunArgs {
+    std::string cache_dir;
+    std::string split_file;
+    // validation or test
+    std::string set_type;
+    // directory of the result files (-out)
+    std::string out_dir;
+    // retrieval, or fixed for the 115 relevant pairs
+    std::string mode = "retrieval";
+
+    // retrieval only: bovw or dino vectors (-repr) and distractors (-D)
+    std::string representation;
+    int distractors = 0;
+    // search method without the leading dash
+    std::string method;
+    // candidate images C (-C), at least 10
+    std::size_t candidate_count = 50;
+    // LSH hash functions or Hypercube bits (-k), window width (-w)
+    int k = 0;
+    double w = 0.0;
+    // LSH tables (-L)
+    int tables = 0;
+    // Hypercube vertices (-probes) and vectors examined (-M)
+    int probes = 0;
+    int max_candidates = 0;
+    // IVF clusters (-kclusters) and clusters searched (-nprobe)
+    int kclusters = 0;
+    int nprobe = 0;
+    // IVFPQ subvectors (-m) and bits per code (-nbits)
+    int subvectors = 0;
+    int nbits = 0;
+
+    // Lowe ratio rho (-rho), d1 < rho d2
+    double rho = 0.8;
+    // -tau, -T, -p, -adaptive; seed from -seed
+    RansacConfig ransac;
+    // index and RANSAC seed
+    int seed = 1;
+    // LightGlue device: auto, cpu or cuda
+    std::string device = "auto";
+};
+
+// parses and validates the arguments of verify run, without "verify run"
+// every option of the selected method is required, options of other methods are rejected
+// throws std::invalid_argument with the error message on invalid input
+RunArgs parse_run_args(const std::vector<std::string>& arguments);
 
 }  // namespace image_search
 

@@ -23,6 +23,7 @@ set(IMAGE_SEARCH_SOURCES
     src/app/command_line.cpp
     src/app/search_setup.cpp
     src/app/python_process.cpp
+    src/app/run.cpp
     src/data/dataset.cpp
     src/data/pipeline.cpp
     src/data/cache.cpp
@@ -51,7 +52,7 @@ if(BUILD_SEARCH_APP)
 
     add_executable(search src/main.cpp src/app/experiment.cpp ${IMAGE_SEARCH_SOURCES})
 
-    # assignment 2: TopC candidates of the same index, SIFT matching, RANSAC and reranking
+    # assignment 3: verify prepare writes the cache, verify run the matching and RANSAC results
     add_executable(verify src/verify_main.cpp ${IMAGE_SEARCH_SOURCES})
 
     # optional: only parallelizes image preprocessing, results are identical without it

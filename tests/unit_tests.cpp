@@ -308,52 +308,103 @@ void testSearchArgs() {
                     "invalid search arguments were accepted");
 }
 
-// Test the verify command line: defaults, verification options and rejected input
-void testVerifyArgs() {
+// Test the verify run command line: defaults, both modes, every method and rejected input
+void testRunArgs() {
     const std::string directory = std::filesystem::temp_directory_path().string();
-    const std::vector<std::string> base = {"-hp", directory, "-mir", directory,
-                                           "-split", "split.txt", "-vocab", "256"};
+    const std::vector<std::string> base = {"-cache", directory, "-split", "split.txt",
+                                           "-set", "validation", "-out", "runs/test"};
     const auto with = [&](const std::vector<std::string>& extra) {
         std::vector<std::string> arguments = base;
         arguments.insert(arguments.end(), extra.begin(), extra.end());
         return arguments;
     };
 
-    // C 50, rho 0.8, tau 3, T 2000, p 0.99, adaptive 1
-    const auto defaults = image_search::parse_verify_args(with({"-exact"}));
-    check(defaults.search.method == "exact" && defaults.candidate_count == 50 &&
-              defaults.rho == 0.8 && defaults.ransac.tau == 3.0 &&
-              defaults.ransac.maximum_trials == 2000 && defaults.ransac.confidence == 0.99 &&
-              defaults.ransac.adaptive && defaults.ransac.seed == 1,
-          "verify arguments did not keep the defaults");
+    // retrieval, C 50, rho 0.8, tau 3, T 2000, p 0.99, adaptive 1, seed 1, device auto
+    const auto defaults =
+        image_search::parse_run_args(with({"-repr", "bovw", "-D", "1000", "-exact"}));
+    check(defaults.mode == "retrieval" && defaults.representation == "bovw" &&
+              defaults.distractors == 1000 && defaults.method == "exact" &&
+              defaults.candidate_count == 50 && defaults.rho == 0.8 &&
+              defaults.ransac.tau == 3.0 && defaults.ransac.maximum_trials == 2000 &&
+              defaults.ransac.confidence == 0.99 && defaults.ransac.adaptive &&
+              defaults.ransac.seed == 1 && defaults.device == "auto" &&
+              defaults.out_dir == "runs/test",
+          "run arguments did not keep the defaults");
 
-    // verify options mixed with search options; -o -C is a file name
-    const auto example = image_search::parse_verify_args(with({
-        "-ivfflat", "-kclusters", "16", "-nprobe", "5", "-C", "20",
-        "-rho", "0.7", "-tau", "5", "-T", "500", "-p", "0.95", "-adaptive", "0",
-        "-seed", "7", "-o", "-C"}));
-    check(example.search.method == "ivfflat" && example.search.ivf_kclusters == 16 &&
-              example.search.ivf_nprobe == 5 && example.candidate_count == 20 &&
-              example.rho == 0.7 && example.ransac.tau == 5.0 &&
-              example.ransac.maximum_trials == 500 && example.ransac.confidence == 0.95 &&
-              !example.ransac.adaptive && example.ransac.seed == 7 &&
-              example.search.out_file == "-C",
-          "verify arguments were not parsed");
+    // the IVFFlat example run with every common option
+    const auto example = image_search::parse_run_args(with({
+        "-mode", "retrieval", "-repr", "dino", "-D", "10000", "-ivfflat",
+        "-kclusters", "16", "-nprobe", "5", "-C", "20", "-rho", "0.7", "-tau", "5",
+        "-T", "500", "-p", "0.95", "-adaptive", "0", "-seed", "7", "-device", "cpu"}));
+    check(example.representation == "dino" && example.distractors == 10000 &&
+              example.method == "ivfflat" && example.kclusters == 16 && example.nprobe == 5 &&
+              example.candidate_count == 20 && example.rho == 0.7 &&
+              example.ransac.tau == 5.0 && example.ransac.maximum_trials == 500 &&
+              example.ransac.confidence == 0.95 && !example.ransac.adaptive &&
+              example.seed == 7 && example.ransac.seed == 7 && example.device == "cpu",
+          "run arguments were not parsed");
 
+    // the options of the other methods
+    const auto lsh = image_search::parse_run_args(
+        with({"-repr", "bovw", "-D", "5000", "-lsh", "-k", "4", "-L", "5", "-w", "0.5"}));
+    check(lsh.k == 4 && lsh.tables == 5 && lsh.w == 0.5, "lsh arguments were not parsed");
+    const auto cube = image_search::parse_run_args(with({
+        "-repr", "dino", "-D", "10000", "-hypercube", "-k", "14", "-w", "0.5",
+        "-probes", "10", "-M", "500"}));
+    check(cube.k == 14 && cube.w == 0.5 && cube.probes == 10 && cube.max_candidates == 500,
+          "hypercube arguments were not parsed");
+    const auto pq = image_search::parse_run_args(with({
+        "-repr", "bovw", "-D", "25000", "-ivfpq", "-kclusters", "16", "-nprobe", "5",
+        "-m", "16", "-nbits", "8"}));
+    check(pq.kclusters == 16 && pq.nprobe == 5 && pq.subvectors == 16 && pq.nbits == 8,
+          "ivfpq arguments were not parsed");
+
+    // fixed pairs need no search options
+    const auto fixed = image_search::parse_run_args(with({"-mode", "fixed", "-tau", "5"}));
+    check(fixed.mode == "fixed" && fixed.method.empty() && fixed.ransac.tau == 5.0,
+          "fixed arguments were not parsed");
+
+    const std::string missing_directory = directory + "/image_search_no_such_cache";
     const std::vector<std::vector<std::string>> invalid = {
-        with({"-exact", "-C", "9"}),              // C < 10
-        with({"-exact", "-rho", "1"}),            // rho not below 1
-        with({"-exact", "-rho", "nan"}),          // non-finite rho
-        with({"-exact", "-tau", "0"}),            // tau not positive
-        with({"-exact", "-T", "0"}),              // no trials
-        with({"-exact", "-p", "1"}),              // log(1 - p) undefined
-        with({"-exact", "-adaptive", "2"}),       // not 0 or 1
-        with({"-ivfflat", "-nprobe", "5"}),       // -kclusters required
-        with({"-experiment"}),                    // no experiment mode
-        with({"-exact", "-k", "4"})};             // search check still applied
+        with({"-repr", "bovw", "-D", "1000"}),                     // no method
+        with({"-repr", "bovw", "-D", "1000", "-exact", "-exact"}),  // two methods
+        with({"-D", "1000", "-exact"}),                            // -repr required
+        with({"-repr", "bovw", "-exact"}),                         // -D required
+        with({"-repr", "sift", "-D", "1000", "-exact"}),           // unknown representation
+        with({"-repr", "bovw", "-D", "2000", "-exact"}),           // D not in the study
+        with({"-repr", "bovw", "-D", "1000", "-exact", "-C", "9"}),  // C < 10
+        with({"-repr", "bovw", "-D", "1000", "-ivfflat", "-kclusters", "16"}),  // -nprobe
+        with({"-repr", "bovw", "-D", "1000", "-ivfflat", "-kclusters", "4",
+              "-nprobe", "5"}),                                    // nprobe > kclusters
+        with({"-repr", "bovw", "-D", "1000", "-ivfpq", "-kclusters", "16", "-nprobe", "5",
+              "-m", "16", "-nbits", "17"}),                        // codes above 16 bits
+        with({"-repr", "bovw", "-D", "1000", "-hypercube", "-k", "21", "-w", "0.5",
+              "-probes", "10", "-M", "500"}),                      // more than 20 bits
+        with({"-repr", "bovw", "-D", "1000", "-lsh", "-k", "4", "-L", "5",
+              "-w", "inf"}),                                       // non-finite w
+        with({"-repr", "bovw", "-D", "1000", "-exact", "-k", "4"}),  // option of another method
+        with({"-repr", "bovw", "-D", "1000", "-hypercube", "-kproj", "14", "-w", "0.5",
+              "-probes", "10", "-M", "500"}),                      // assignment 1 name
+        with({"-mode", "fixed", "-exact"}),                        // no method in fixed
+        with({"-mode", "fixed", "-D", "1000"}),                    // no distractors in fixed
+        with({"-mode", "both"}),                                   // unknown mode
+        with({"-mode", "fixed", "-set", "test"}),                  // duplicate
+        with({"-mode", "fixed", "-rho", "1"}),                     // rho not below 1
+        with({"-mode", "fixed", "-tau", "0"}),                     // tau not positive
+        with({"-mode", "fixed", "-T", "0"}),                       // no trials
+        with({"-mode", "fixed", "-p", "1"}),                       // log(1 - p) undefined
+        with({"-mode", "fixed", "-adaptive", "2"}),                // not 0 or 1
+        with({"-mode", "fixed", "-device", "gpu"}),                // unknown device
+        with({"-mode"}),                                           // missing value
+        {"-cache", directory, "-split", "split.txt", "-set", "validation",
+         "-mode", "fixed"},                                        // -out required
+        {"-cache", directory, "-split", "split.txt", "-set", "train", "-out", "runs/test",
+         "-mode", "fixed"},                                        // not an evaluation set
+        {"-cache", missing_directory, "-split", "split.txt", "-set", "validation",
+         "-out", "runs/test", "-mode", "fixed"}};                  // no cache directory
     for(const auto& arguments : invalid)
-        checkThrows([&] { image_search::parse_verify_args(arguments); },
-                    "invalid verify arguments were accepted");
+        checkThrows([&] { image_search::parse_run_args(arguments); },
+                    "invalid run arguments were accepted");
 }
 
 // Test both cache files: exact round trip, keys, other keys and damaged files rejected
@@ -1249,7 +1300,7 @@ int main() {
         testCandidateRetrieval();
         testRetrievalMetrics();
         testSearchArgs();
-        testVerifyArgs();
+        testRunArgs();
         testCache();
         testBowRecordIndices();
         testLocalFeatures();

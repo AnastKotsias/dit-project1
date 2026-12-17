@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <system_error>
@@ -198,82 +200,6 @@ SearchArgs parse_search_args(const std::vector<std::string>& arguments) {
     return args;
 }
 
-VerifyArgs parse_verify_args(const std::vector<std::string>& arguments) {
-    VerifyArgs args;
-    // verify options seen so far
-    std::set<std::string> parsed_options;
-    // everything else, for parse_search_args
-    std::vector<std::string> search_arguments;
-
-    for(std::size_t i = 0 ; i < arguments.size() ; ++i) {
-        const std::string& arg = arguments[i];
-        // single run per call, no automatic tuning
-        if(arg == "-experiment")
-            throw std::invalid_argument("verify does not accept -experiment");
-
-        const bool is_verify_option = (arg == "-C" || arg == "-rho" || arg == "-tau" ||
-                                       arg == "-T" || arg == "-p" || arg == "-adaptive");
-        if(!is_verify_option) {
-            search_arguments.push_back(arg);
-            const bool is_method = (arg == "-exact" || arg == "-lsh" || arg == "-hypercube" || arg == "-ivfflat" || arg == "-ivfpq");
-            // value kept with its option, e.g. -o -C is a file name
-            if(!is_method && i + 1 < arguments.size())
-                search_arguments.push_back(arguments[++i]);
-            continue;
-        }
-
-        if(parsed_options.count(arg))
-            throw std::invalid_argument("duplicate argument " + arg);
-        parsed_options.insert(arg);
-        if(i + 1 >= arguments.size())
-            throw std::invalid_argument("missing value for argument " + arg);
-        const std::string& value = arguments[++i];
-
-        if(arg == "-C") {
-            // C >= 10: Before/After rankings of 10 images
-            const int count = parse_int(arg, value);
-            if(count < 10)
-                throw std::invalid_argument("-C must be at least 10");
-            args.candidate_count = static_cast<std::size_t>(count);
-        } else if(arg == "-rho") {
-            // 0 < rho < 1, nan fails both comparisons
-            args.rho = parse_double(arg, value);
-            if(!(args.rho > 0.0 && args.rho < 1.0))
-                throw std::invalid_argument("-rho must be strictly between 0 and 1");
-        } else if(arg == "-tau") {
-            // e_i(H) < tau pixels
-            args.ransac.tau = parse_double(arg, value);
-            if(!std::isfinite(args.ransac.tau) || args.ransac.tau <= 0.0)
-                throw std::invalid_argument("-tau must be finite and strictly positive");
-        } else if(arg == "-T") {
-            // Tmax >= 1 trials
-            const int trials = parse_int(arg, value);
-            if(trials <= 0)
-                throw std::invalid_argument("-T must be strictly positive");
-            args.ransac.maximum_trials = static_cast<std::size_t>(trials);
-        } else if(arg == "-p") {
-            // 0 < p < 1, log(1 - p) finite and negative
-            args.ransac.confidence = parse_double(arg, value);
-            if(!(args.ransac.confidence > 0.0 && args.ransac.confidence < 1.0))
-                throw std::invalid_argument("-p must be strictly between 0 and 1");
-        } else {
-            const int adaptive = parse_int(arg, value);
-            if(adaptive != 0 && adaptive != 1)
-                throw std::invalid_argument("-adaptive must be 0 or 1");
-            args.ransac.adaptive = adaptive == 1;
-        }
-    }
-
-    args.search = parse_search_args(search_arguments);
-    // verify has no default cluster count
-    if((args.search.method == "ivfflat" || args.search.method == "ivfpq") &&
-       args.search.ivf_kclusters == -1)
-        throw std::invalid_argument("-kclusters is required for ivfflat and ivfpq");
-    // same seed as the BoVW/ANN stage
-    args.ransac.seed = static_cast<std::uint64_t>(args.search.seed);
-    return args;
-}
-
 PrepareArgs parse_prepare_args(const std::vector<std::string>& arguments) {
     PrepareArgs args;
     std::set<std::string> parsed;
@@ -315,6 +241,169 @@ PrepareArgs parse_prepare_args(const std::vector<std::string>& arguments) {
         throw std::invalid_argument("-batch-size must be strictly positive");
     if(args.device != "auto" && args.device != "cpu" && args.device != "cuda")
         throw std::invalid_argument("-device must be auto, cpu, or cuda");
+    return args;
+}
+
+RunArgs parse_run_args(const std::vector<std::string>& arguments) {
+    RunArgs args;
+    // every option with its value, the method flags take none
+    std::map<std::string, std::string> values;
+    for(std::size_t i = 0; i < arguments.size(); ++i) {
+        const std::string& option = arguments[i];
+        if(option == "-exact" || option == "-lsh" || option == "-hypercube" ||
+           option == "-ivfflat" || option == "-ivfpq") {
+            if(!args.method.empty())
+                throw std::invalid_argument("exactly one search method flag is allowed");
+            args.method = option.substr(1);
+            continue;
+        }
+        if(values.count(option))
+            throw std::invalid_argument("duplicate argument " + option);
+        if(i + 1 >= arguments.size())
+            throw std::invalid_argument("missing value for argument " + option);
+        values[option] = arguments[++i];
+    }
+
+    // each option is removed once read, the ones left do not apply
+    const auto take = [&](const std::string& option) -> std::optional<std::string> {
+        const auto found = values.find(option);
+        if(found == values.end())
+            return std::nullopt;
+        std::string value = found->second;
+        values.erase(found);
+        return value;
+    };
+    const auto required = [&](const std::string& option) {
+        const auto value = take(option);
+        if(!value)
+            throw std::invalid_argument("missing required argument " + option);
+        return *value;
+    };
+    const auto required_int = [&](const std::string& option) {
+        return parse_int(option, required(option));
+    };
+
+    args.cache_dir = required("-cache");
+    args.split_file = required("-split");
+    args.set_type = required("-set");
+    args.out_dir = required("-out");
+    if(const auto value = take("-mode"))
+        args.mode = *value;
+    if(const auto value = take("-rho"))
+        args.rho = parse_double("-rho", *value);
+    if(const auto value = take("-tau"))
+        args.ransac.tau = parse_double("-tau", *value);
+    if(const auto value = take("-T")) {
+        const int trials = parse_int("-T", *value);
+        if(trials <= 0)
+            throw std::invalid_argument("-T must be strictly positive");
+        args.ransac.maximum_trials = static_cast<std::size_t>(trials);
+    }
+    if(const auto value = take("-p"))
+        args.ransac.confidence = parse_double("-p", *value);
+    if(const auto value = take("-adaptive")) {
+        const int adaptive = parse_int("-adaptive", *value);
+        if(adaptive != 0 && adaptive != 1)
+            throw std::invalid_argument("-adaptive must be 0 or 1");
+        args.ransac.adaptive = adaptive == 1;
+    }
+    if(const auto value = take("-seed"))
+        args.seed = parse_int("-seed", *value);
+    // same seed for the index and RANSAC
+    args.ransac.seed = static_cast<std::uint64_t>(args.seed);
+    if(const auto value = take("-device"))
+        args.device = *value;
+
+    if(args.mode == "retrieval") {
+        args.representation = required("-repr");
+        args.distractors = required_int("-D");
+        if(const auto value = take("-C")) {
+            // C >= 10: rankings of 10 images
+            const int count = parse_int("-C", *value);
+            if(count < 10)
+                throw std::invalid_argument("-C must be at least 10");
+            args.candidate_count = static_cast<std::size_t>(count);
+        }
+        if(args.method.empty())
+            throw std::invalid_argument("exactly one search method flag is required");
+
+        // every option of the method is given explicitly
+        if(args.method == "lsh") {
+            args.k = required_int("-k");
+            args.tables = required_int("-L");
+            args.w = parse_double("-w", required("-w"));
+        } else if(args.method == "hypercube") {
+            args.k = required_int("-k");
+            args.w = parse_double("-w", required("-w"));
+            args.probes = required_int("-probes");
+            args.max_candidates = required_int("-M");
+        } else if(args.method == "ivfflat" || args.method == "ivfpq") {
+            args.kclusters = required_int("-kclusters");
+            args.nprobe = required_int("-nprobe");
+            if(args.method == "ivfpq") {
+                args.subvectors = required_int("-m");
+                args.nbits = required_int("-nbits");
+            }
+        }
+    } else if(args.mode == "fixed") {
+        // the pairs come from the split, no search
+        if(!args.method.empty())
+            throw std::invalid_argument("-mode fixed takes no search method");
+    } else {
+        throw std::invalid_argument("-mode must be retrieval or fixed");
+    }
+    if(!values.empty())
+        throw std::invalid_argument("argument " + values.begin()->first +
+                                    " does not apply to this mode or method");
+
+    if(!std::filesystem::is_directory(args.cache_dir))
+        throw std::invalid_argument("-cache is not a directory: " + args.cache_dir);
+    if(args.set_type != "validation" && args.set_type != "test")
+        throw std::invalid_argument("-set must be either validation or test");
+    if(args.device != "auto" && args.device != "cpu" && args.device != "cuda")
+        throw std::invalid_argument("-device must be auto, cpu, or cuda");
+    // 0 < rho < 1, nan fails both comparisons
+    if(!(args.rho > 0.0 && args.rho < 1.0))
+        throw std::invalid_argument("-rho must be strictly between 0 and 1");
+    // e_i(H) < tau pixels
+    if(!std::isfinite(args.ransac.tau) || args.ransac.tau <= 0.0)
+        throw std::invalid_argument("-tau must be finite and strictly positive");
+    // log(1 - p) finite and negative
+    if(!(args.ransac.confidence > 0.0 && args.ransac.confidence < 1.0))
+        throw std::invalid_argument("-p must be strictly between 0 and 1");
+    if(args.mode == "fixed")
+        return args;
+
+    if(args.representation != "bovw" && args.representation != "dino")
+        throw std::invalid_argument("-repr must be bovw or dino");
+    if(args.distractors != 1000 && args.distractors != 5000 &&
+       args.distractors != 10000 && args.distractors != 25000)
+        throw std::invalid_argument("-D must be 1000, 5000, 10000, or 25000");
+    if(args.method == "lsh" && (args.k <= 0 || args.tables <= 0))
+        throw std::invalid_argument("-k and -L must be strictly positive");
+    if(args.method == "hypercube") {
+        if(args.k <= 0 || args.k > kMaxHypercubeProjections)
+            throw std::invalid_argument("-k must be between 1 and " +
+                                        std::to_string(kMaxHypercubeProjections));
+        if(args.probes <= 0 || args.max_candidates <= 0)
+            throw std::invalid_argument("-probes and -M must be strictly positive");
+    }
+    // nan and inf fail the comparison
+    if((args.method == "lsh" || args.method == "hypercube") &&
+       !(std::isfinite(args.w) && args.w > 0.0))
+        throw std::invalid_argument("-w must be finite and strictly positive");
+    // 1 <= nprobe <= kclusters
+    if((args.method == "ivfflat" || args.method == "ivfpq") &&
+       (args.kclusters <= 0 || args.nprobe <= 0 || args.nprobe > args.kclusters))
+        throw std::invalid_argument("-kclusters and -nprobe must satisfy 1 <= nprobe <= kclusters");
+    // -m divides the vector size, checked once it is read from the cache
+    if(args.method == "ivfpq") {
+        if(args.subvectors <= 0)
+            throw std::invalid_argument("-m must be strictly positive");
+        if(args.nbits <= 0 || args.nbits > kMaxPQBits)
+            throw std::invalid_argument("-nbits must be between 1 and " +
+                                        std::to_string(kMaxPQBits));
+    }
     return args;
 }
 
