@@ -7,6 +7,7 @@
 #include "geometry/homography.hpp"
 #include "geometry/local_features.hpp"
 #include "data/pipeline.hpp"
+#include "data/prepared_cache.hpp"
 #include "bovw/kmeans.hpp"
 #include "search/search.hpp"
 #include "evaluation/verification_output.hpp"
@@ -405,6 +406,99 @@ void testRunArgs() {
     for(const auto& arguments : invalid)
         checkThrows([&] { image_search::parse_run_args(arguments); },
                     "invalid run arguments were accepted");
+}
+
+// Test the prepared cache: catalog fields, vector rows, run images and rejected files
+void testPreparedCache() {
+    namespace fs = std::filesystem;
+    const auto directory = fs::temp_directory_path() / "image_search_prepared_cache";
+    fs::remove_all(directory);
+    fs::create_directories(directory);
+
+    // 70 training, 23 validation and 23 test sequences s0..s115
+    std::string split;
+    std::string catalog;
+    std::size_t start = 0;
+    for(int sequence = 0; sequence < 116; ++sequence) {
+        const std::string name = "s" + std::to_string(sequence);
+        split += name + (sequence < 70 ? " train\n" : sequence < 93 ? " validation\n" : " test\n");
+        for(int number = 1; number <= 6; ++number) {
+            catalog += name + "/" + std::to_string(number) + "\timg/" + name + ".ppm\t640\t480\t" +
+                       std::to_string(start) + "\t2\n";
+            start += 2;
+        }
+    }
+    // distractors after HPatches, the first with an absolute path
+    catalog += "im1.jpg\t/data/im1.jpg\t500\t375\t" + std::to_string(start) + "\t1\n";
+    catalog += "im2.jpg\tim2.jpg\t500\t375\t" + std::to_string(start + 1) + "\t1\n";
+    catalog += "im3.jpg\tim3.jpg\t500\t375\t" + std::to_string(start + 2) + "\t1\n";
+    const auto split_file = writeTemporaryFile("image_search_prepared_cache/split.txt", split);
+    writeTemporaryFile("image_search_prepared_cache/images.tsv", catalog);
+
+    const auto images = image_search::read_catalog(directory);
+    check(images.size() == 699, "catalog size is wrong");
+    check(images[1].id == "s0/2" && images[1].path == directory / "img" / "s0.ppm" &&
+              images[1].width == 640 && images[1].height == 480 && images[1].start == 2 &&
+              images[1].count == 2,
+          "catalog fields were not read");
+    check(images[696].path == "/data/im1.jpg", "absolute catalog path was changed");
+
+    // 699 rows of 2 values, row r = (r, -r)
+    std::vector<float> values;
+    for(int row = 0; row < 699; ++row) {
+        values.push_back(static_cast<float>(row));
+        values.push_back(static_cast<float>(-row));
+    }
+    {
+        std::ofstream file(directory / "bovw.f32", std::ios::binary);
+        file.write(reinterpret_cast<const char*>(values.data()),
+                   static_cast<std::streamsize>(values.size() * sizeof(float)));
+    }
+    const auto rows = image_search::read_vector_rows(directory / "bovw.f32", 699);
+    check(rows.rows == 699 && rows.cols == 2 && rows.row(698)[0] == 698.0F &&
+              rows.row(698)[1] == -698.0F,
+          "vector rows were not read");
+    checkThrows([&] { image_search::read_vector_rows(directory / "bovw.f32", 700); },
+                "a file of other rows was accepted");
+
+    // validation s70..s92: I1 queries, I2..I6 then the first D distractors
+    const auto run = image_search::select_run_images(images, split_file.string(), "validation", 2);
+    check(run.queries.size() == 23 && images[run.queries[0]].id == "s70/1" &&
+              images[run.queries[22]].id == "s92/1",
+          "queries are not I1 of the set");
+    check(run.database.size() == 117 && images[run.database[0]].id == "s70/2" &&
+              images[run.database[114]].id == "s92/6" && run.distractor_count == 2 &&
+              images[run.database[115]].id == "im1.jpg" &&
+              images[run.database[116]].id == "im2.jpg",
+          "database is not I2..I6 and the first D distractors");
+    check(run.training.size() == 420 && images[run.training[419]].id == "s69/6",
+          "training images are wrong");
+    const auto all = image_search::select_run_images(images, split_file.string(), "test", 25000);
+    check(all.distractor_count == 3 && all.database.size() == 118 &&
+              images[all.queries[0]].id == "s93/1",
+          "available distractors were not all used");
+    const auto fixed = image_search::select_run_images(images, split_file.string(), "test", 0);
+    check(fixed.database.size() == 115 && fixed.distractor_count == 0,
+          "fixed pairs got distractors");
+
+    const std::vector<std::string> invalid = {
+        "s0/1\tx.ppm\t640\t480\t0\n",          // 5 fields
+        "s0/1\tx.ppm\t640\t480x\t0\t2\n",      // trailing characters
+        "s0/1\tx.ppm\t640\t-480\t0\t2\n",      // negative size
+        "s0/1\tx.ppm\t640\t480\t0\t2\ns0/1\tx.ppm\t640\t480\t2\t2\n",  // repeated id
+        ""};                                    // no images
+    for(const auto& text : invalid) {
+        writeTemporaryFile("image_search_prepared_cache/images.tsv", text);
+        checkThrows([&] { image_search::read_catalog(directory); },
+                    "an invalid images.tsv was accepted");
+    }
+    // s93/4 missing from the catalog
+    auto partial = images;
+    partial.erase(partial.begin() + 93 * 6 + 3);
+    checkThrows([&] {
+        image_search::select_run_images(partial, split_file.string(), "test", 0);
+    }, "a missing split image was accepted");
+    fs::remove_all(directory);
 }
 
 // Test both cache files: exact round trip, keys, other keys and damaged files rejected
@@ -1301,6 +1395,7 @@ int main() {
         testRetrievalMetrics();
         testSearchArgs();
         testRunArgs();
+        testPreparedCache();
         testCache();
         testBowRecordIndices();
         testLocalFeatures();

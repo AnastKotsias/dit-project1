@@ -28,6 +28,7 @@ set(IMAGE_SEARCH_SOURCES
     src/data/pipeline.cpp
     src/data/cache.cpp
     src/data/prepare.cpp
+    src/data/prepared_cache.cpp
     src/bovw/image_features.cpp
     src/bovw/kmeans.cpp
     src/bovw/vocabulary.cpp
