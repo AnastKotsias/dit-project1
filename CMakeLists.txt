@@ -45,6 +45,7 @@ set(IMAGE_SEARCH_SOURCES
     src/geometry/geometric_verification.cpp
     src/evaluation/geometric_evaluation.cpp
     src/evaluation/verification_output.cpp
+    src/evaluation/run_output.cpp
 )
 
 if(BUILD_SEARCH_APP)

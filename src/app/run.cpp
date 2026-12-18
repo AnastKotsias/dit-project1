@@ -1,6 +1,7 @@
 #include "app/run.hpp"
 
 #include "data/prepared_cache.hpp"
+#include "evaluation/run_output.hpp"
 #include "search/search.hpp"
 
 #include <chrono>
@@ -50,6 +51,23 @@ SearchIndex build_index(const RunArgs& args,
     return ExactSearch(database, ids);
 }
 
+// TopC of every query, one at a time, each with its own search time
+std::vector<CandidateSearchResult> search_queries(const SearchIndex& index,
+                                                  const std::vector<std::vector<double>>& queries,
+                                                  const std::vector<std::string>& query_ids,
+                                                  std::size_t candidate_count) {
+    std::vector<CandidateSearchResult> results;
+    results.reserve(queries.size());
+    for(std::size_t q = 0; q < queries.size(); ++q) {
+        results.push_back(std::visit(
+            [&](const auto& method) {
+                return method.candidates(queries[q], query_ids[q], candidate_count);
+            },
+            index));
+    }
+    return results;
+}
+
 }  // namespace
 
 void run_verification(const RunArgs& args) {
@@ -59,6 +77,9 @@ void run_verification(const RunArgs& args) {
     const RunImages images = select_run_images(catalog, args.split_file, args.set_type,
                                                static_cast<std::size_t>(args.distractors));
     std::cout << args.set_type << ": " << images.queries.size() << " queries\n";
+    // one directory per experiment, created if missing
+    const std::filesystem::path out(args.out_dir);
+    std::filesystem::create_directories(out);
 
     if(args.mode == "retrieval") {
         // one row per catalog image, V values for bovw, 384 for dino
@@ -95,10 +116,30 @@ void run_verification(const RunArgs& args) {
         std::cout << args.method << " index built in "
                   << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
                   << " s\n";
-    }
 
-    // one directory per experiment, created if missing
-    std::filesystem::create_directories(args.out_dir);
+        std::vector<std::string> query_ids;
+        query_ids.reserve(images.queries.size());
+        for(const auto image : images.queries)
+            query_ids.push_back(catalog[image].id);
+        const auto queries = rows_of(vectors, images.queries);
+        const auto results = search_queries(index, queries, query_ids, args.candidate_count);
+
+        // candidates in their initial order, ranks from 1
+        std::vector<ImagePair> pairs;
+        double search_ms = 0.0;
+        std::size_t below_c = 0;
+        for(std::size_t q = 0; q < results.size(); ++q) {
+            for(const auto& candidate : results[q].candidates)
+                pairs.push_back({images.queries[q], images.database[candidate.database_index],
+                                 candidate.original_rank + 1});
+            search_ms += results[q].query_time_ms;
+            below_c += results[q].candidates.size() < args.candidate_count ? 1 : 0;
+        }
+        write_pairs(out / "pairs.tsv", pairs, catalog);
+        std::cout << pairs.size() << " pairs, mean search " << search_ms / results.size()
+                  << " ms, " << below_c << " queries with fewer than " << args.candidate_count
+                  << " candidates\n";
+    }
 }
 
 }  // namespace image_search

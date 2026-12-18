@@ -11,6 +11,7 @@
 #include "bovw/kmeans.hpp"
 #include "search/search.hpp"
 #include "evaluation/verification_output.hpp"
+#include "evaluation/run_output.hpp"
 
 #include <opencv2/core.hpp>
 #include <opencv2/features2d.hpp>
@@ -541,6 +542,25 @@ void testPreparedCache() {
         image_search::select_run_images(partial, split_file.string(), "test", 0);
     }, "a missing split image was accepted");
     fs::remove_all(directory);
+}
+
+// Test the pairs.tsv lines: ids of both images and the rank
+void testPairsOutput() {
+    std::vector<image_search::CatalogImage> catalog(3);
+    catalog[0].id = "v_bird/1";
+    catalog[1].id = "v_bird/4";
+    catalog[2].id = "im7.jpg";
+    const auto path = std::filesystem::temp_directory_path() / "image_search_pairs.tsv";
+    image_search::write_pairs(path, {{0, 2, 1}, {0, 1, 2}}, catalog);
+    std::ifstream file(path);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    check(text == "v_bird/1\tim7.jpg\t1\nv_bird/1\tv_bird/4\t2\n", "pairs.tsv lines are wrong");
+    std::filesystem::remove(path);
+
+    checkThrows([&] {
+        image_search::write_pairs(std::filesystem::temp_directory_path() / "missing" / "pairs.tsv",
+                                  {}, catalog);
+    }, "a pairs.tsv in a missing directory was accepted");
 }
 
 // Test both cache files: exact round trip, keys, other keys and damaged files rejected
@@ -1439,6 +1459,7 @@ int main() {
         testSearchArgs();
         testRunArgs();
         testPreparedCache();
+        testPairsOutput();
         testCache();
         testBowRecordIndices();
         testLocalFeatures();
