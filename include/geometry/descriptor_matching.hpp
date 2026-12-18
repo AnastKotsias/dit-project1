@@ -28,6 +28,19 @@ std::vector<DescriptorMatch> match_descriptors(
     const LocalFeatureSet& candidate,
     double rho);
 
+// one match as point indices of the two images, as in classic.tsv and lg.tsv
+struct IndexMatch {
+    std::size_t query = 0;
+    std::size_t target = 0;
+};
+
+// the same ratio test on float RootSIFT rows of 128 values
+// matches in query point order
+// finite rho strictly between zero and one
+std::vector<IndexMatch> match_rootsift(const DescriptorMatrix& query,
+                                       const DescriptorMatrix& target,
+                                       double rho);
+
 }  // namespace image_search
 
 #endif

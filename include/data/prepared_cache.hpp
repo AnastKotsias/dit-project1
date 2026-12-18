@@ -1,11 +1,13 @@
 #ifndef PREPARED_CACHE_HPP
 #define PREPARED_CACHE_HPP
 
+#include "geometry/local_features.hpp"
 #include "matrix.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -32,6 +34,31 @@ std::vector<CatalogImage> read_catalog(const std::filesystem::path& cache_dir);
 // the columns follow from the file size
 // throws unless the file holds row_count rows of at least one value
 Matrix<float> read_vector_rows(const std::filesystem::path& path, std::size_t row_count);
+
+// points of one image as stored in local.f32
+struct StoredFeatures {
+    // (x, y) in pixels of the original image
+    std::vector<Point2> points;
+    // one 128-value RootSIFT row per point, in the same order
+    DescriptorMatrix descriptors;
+};
+
+// reads the points of single images from local.f32, the file stays open
+// rows of 132 values: x, y, scale, angle, 128 RootSIFT
+class LocalFeatureFile {
+public:
+    // throws if the file cannot be opened or holds a partial row
+    explicit LocalFeatureFile(const std::filesystem::path& path);
+
+    // rows start..start+m-1 of the image
+    // throws if they are past the end of the file or cannot be read
+    StoredFeatures read(const CatalogImage& image);
+
+private:
+    std::filesystem::path path;
+    std::ifstream file;
+    std::uint64_t row_count = 0;
+};
 
 // catalog indices of the images of one run
 struct RunImages {

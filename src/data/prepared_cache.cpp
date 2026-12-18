@@ -2,6 +2,7 @@
 
 #include "data/dataset.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <fstream>
@@ -15,6 +16,10 @@ namespace {
 
 // the .f32 files hold the raw native floats
 static_assert(std::endian::native == std::endian::little, "the .f32 cache files are little-endian");
+
+// x, y, scale, angle and 128 RootSIFT values per local.f32 row
+constexpr std::size_t kLocalRowValues = 132;
+constexpr std::size_t kRootSiftOffset = 4;
 
 // whole field as an unsigned number, rejects text like "12x"
 template<typename Number>
@@ -97,6 +102,41 @@ Matrix<float> read_vector_rows(const std::filesystem::path& path, std::size_t ro
     if(!file)
         throw std::runtime_error("could not read " + path.string());
     return rows;
+}
+
+LocalFeatureFile::LocalFeatureFile(const std::filesystem::path& local_path)
+        : path(local_path), file(local_path, std::ios::binary) {
+    if(!file)
+        throw std::runtime_error("could not open " + path.string());
+    const auto bytes = static_cast<std::uint64_t>(std::filesystem::file_size(path));
+    const std::uint64_t row_bytes = kLocalRowValues * sizeof(float);
+    if(bytes % row_bytes != 0)
+        throw std::runtime_error(path.string() + " does not hold whole rows of 132 values");
+    row_count = bytes / row_bytes;
+}
+
+StoredFeatures LocalFeatureFile::read(const CatalogImage& image) {
+    if(image.start > row_count || image.count > row_count - image.start)
+        throw std::runtime_error("points of " + image.id + " are past the end of " + path.string());
+
+    // the m rows of the image are contiguous
+    std::vector<float> rows(image.count * kLocalRowValues);
+    file.seekg(static_cast<std::streamoff>(image.start * kLocalRowValues * sizeof(float)));
+    file.read(reinterpret_cast<char*>(rows.data()),
+              static_cast<std::streamsize>(rows.size() * sizeof(float)));
+    if(!file)
+        throw std::runtime_error("could not read the points of " + image.id);
+
+    StoredFeatures features;
+    features.points.reserve(image.count);
+    features.descriptors = DescriptorMatrix(image.count, kLocalRowValues - kRootSiftOffset);
+    for(std::size_t i = 0; i < image.count; ++i) {
+        const float* row = rows.data() + i * kLocalRowValues;
+        features.points.push_back({row[0], row[1]});
+        // scale and angle are used only by LightGlue
+        std::copy(row + kRootSiftOffset, row + kLocalRowValues, features.descriptors.row(i));
+    }
+    return features;
 }
 
 RunImages select_run_images(const std::vector<CatalogImage>& catalog,

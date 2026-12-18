@@ -544,6 +544,53 @@ void testPreparedCache() {
     fs::remove_all(directory);
 }
 
+// Test the local.f32 rows of single images: points, RootSIFT, bounds
+void testLocalFeatureFile() {
+    const auto path = std::filesystem::temp_directory_path() / "image_search_local.f32";
+    // 3 rows, row r = (r, 10r, scale, angle, r + 0.5 then zeros)
+    std::vector<float> values(3 * 132, 0.0F);
+    for(int row = 0; row < 3; ++row) {
+        values[row * 132] = static_cast<float>(row);
+        values[row * 132 + 1] = 10.0F * static_cast<float>(row);
+        values[row * 132 + 2] = 2.0F;
+        values[row * 132 + 3] = 1.5F;
+        values[row * 132 + 4] = static_cast<float>(row) + 0.5F;
+    }
+    {
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(values.data()),
+                   static_cast<std::streamsize>(values.size() * sizeof(float)));
+    }
+
+    image_search::CatalogImage image;
+    image.id = "v_bird/2";
+    image.start = 1;
+    image.count = 2;
+    image_search::LocalFeatureFile local(path);
+    const auto features = local.read(image);
+    check(features.points.size() == 2 && features.points[1][0] == 2.0 &&
+              features.points[1][1] == 20.0,
+          "local.f32 points were not read");
+    check(features.descriptors.rows == 2 && features.descriptors.cols == 128 &&
+              features.descriptors.row(0)[0] == 1.5F && features.descriptors.row(1)[127] == 0.0F,
+          "local.f32 RootSIFT was not read after scale and angle");
+    image.count = 0;
+    check(local.read(image).points.empty(), "an image without points was not empty");
+
+    // rows 2..3 of 3
+    image.start = 2;
+    image.count = 2;
+    checkThrows([&] { local.read(image); }, "points past the end of local.f32 were read");
+    // a partial row
+    {
+        std::ofstream file(path, std::ios::binary | std::ios::app);
+        file.write(reinterpret_cast<const char*>(values.data()), sizeof(float));
+    }
+    checkThrows([&] { image_search::LocalFeatureFile partial(path); },
+                "a local.f32 with a partial row was accepted");
+    std::filesystem::remove(path);
+}
+
 // Test the pairs.tsv lines: ids of both images and the rank
 void testPairsOutput() {
     std::vector<image_search::CatalogImage> catalog(3);
@@ -555,6 +602,18 @@ void testPairsOutput() {
     std::ifstream file(path);
     const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     check(text == "v_bird/1\tim7.jpg\t1\nv_bird/1\tv_bird/4\t2\n", "pairs.tsv lines are wrong");
+
+    // K = 0 gives 4 fields, then i0 j0 i1 j1
+    const std::vector<image_search::ImagePair> pairs = {{0, 2, 1}, {0, 1, 2}};
+    const std::vector<image_search::PairMatches> matches = {{{}, 0.25}, {{{7, 2}, {9, 1}}, 3.4}};
+    image_search::write_matches(path, pairs, matches, catalog);
+    std::ifstream classic(path);
+    const std::string lines((std::istreambuf_iterator<char>(classic)), std::istreambuf_iterator<char>());
+    check(lines == "v_bird/1\tim7.jpg\t0\t0.250000\n"
+                   "v_bird/1\tv_bird/4\t2\t3.400000\t7\t2\t9\t1\n",
+          "classic.tsv lines are wrong");
+    checkThrows([&] { image_search::write_matches(path, pairs, {}, catalog); },
+                "matches of another pair count were written");
     std::filesystem::remove(path);
 
     checkThrows([&] {
@@ -806,6 +865,57 @@ void testDescriptorMatching() {
               std::abs(extreme_matches.front().descriptor_distance -
                        254.0 * std::sqrt(128.0)) < 1e-9,
           "descriptor matching overflowed on the largest SIFT distances");
+}
+
+// Test the ratio test on float RootSIFT rows: indices, ties, rho squared, invalid input
+void testRootSiftMatching() {
+    // query 0 near target 0, query 1 between targets 1 and 2
+    image_search::DescriptorMatrix query(2, 128);
+    query.row(0)[0] = 0.1F;
+    query.row(1)[0] = 0.5F;
+    image_search::DescriptorMatrix target(3, 128);
+    target.row(0)[0] = 0.1F;
+    target.row(1)[0] = 0.4F;
+    target.row(2)[0] = 0.6F;
+    const auto matches = image_search::match_rootsift(query, target, 0.8);
+    check(matches.size() == 1 && matches.front().query == 0 && matches.front().target == 0,
+          "RootSIFT matching accepted the wrong matches");
+
+    // query 0 equal to targets 0 and 1: D2 = 0, no match
+    target.row(1)[0] = 0.1F;
+    const auto undefined = image_search::match_rootsift(query, target, 0.8);
+    check(undefined.size() == 1 && undefined.front().query == 1 && undefined.front().target == 2,
+          "RootSIFT matching accepted an undefined ratio");
+
+    // d1 / d2 = 0.9 fails rho = 0.85, though D1 / D2 = 0.81
+    image_search::DescriptorMatrix single(1, 128);
+    image_search::DescriptorMatrix pair(2, 128);
+    pair.row(0)[0] = 0.9F;
+    pair.row(1)[0] = 1.0F;
+    check(image_search::match_rootsift(single, pair, 0.85).empty(),
+          "RootSIFT matching compared squared distances with rho");
+    // d1 / d2 = 0.8 passes rho = 0.85
+    pair.row(0)[0] = 0.8F;
+    check(image_search::match_rootsift(single, pair, 0.85).size() == 1,
+          "RootSIFT matching rejected a match below the ratio");
+
+    // two equal nearest rows give d1 = d2
+    image_search::DescriptorMatrix tied(3, 128);
+    tied.row(0)[0] = 0.2F;
+    tied.row(1)[0] = 0.2F;
+    tied.row(2)[0] = 1.0F;
+    check(image_search::match_rootsift(single, tied, 0.99).empty(),
+          "RootSIFT matching accepted two equal nearest rows");
+
+    // fewer than two target points, no query points
+    check(image_search::match_rootsift(query, image_search::DescriptorMatrix(1, 128), 0.8).empty(),
+          "RootSIFT matching accepted a target with one point");
+    check(image_search::match_rootsift(image_search::DescriptorMatrix(), target, 0.8).empty(),
+          "RootSIFT matching matched an image without points");
+    checkThrows([&] { image_search::match_rootsift(query, target, 1.0); },
+                "RootSIFT matching accepted an invalid rho");
+    checkThrows([&] { image_search::match_rootsift(query, image_search::DescriptorMatrix(2, 64), 0.8); },
+                "RootSIFT matching accepted rows of 64 values");
 }
 
 // Test homography projection and invalid denominator handling.
@@ -1459,12 +1569,14 @@ int main() {
         testSearchArgs();
         testRunArgs();
         testPreparedCache();
+        testLocalFeatureFile();
         testPairsOutput();
         testCache();
         testBowRecordIndices();
         testLocalFeatures();
         testLocalFeatureStore();
         testDescriptorMatching();
+        testRootSiftMatching();
         testHomographyProjection();
         testHomographyEstimation();
         testDegeneracyChecks();
