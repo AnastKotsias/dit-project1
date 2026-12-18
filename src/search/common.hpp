@@ -35,13 +35,15 @@ struct Clustering {
     std::vector<std::size_t> assignments;
 };
 
-// trains the coarse clusters of IVFFlat and IVFPQ: k-means runs on a seeded random sample of
-// ceil(sqrt(n)) points, then all n points, the sampled ones included, are assigned to their
-// nearest center, so no point is left out of the inverted lists
-// the number of clusters is capped at the sample size
-// returns an empty clustering for no points or a non-positive cluster count
-// throws if the points have different dimensions
-Clustering trainIVFClusters(const std::vector<Vector>& points, int requested, int seed);
+// seeded random sample of ceil(sqrt(n)) of the n points, the default IVF training set
+std::vector<Vector> ivfTrainingSample(const std::vector<Vector>& points, int seed);
+
+// trains the coarse clusters of IVFFlat and IVFPQ: k-means runs on the training vectors,
+// then all points are assigned to their nearest center, so none is left out of the inverted lists
+// the number of clusters is capped at the number of training vectors
+// returns an empty clustering for a non-positive cluster count
+// throws if the training set is empty, or a training vector has another dimension or non-finite values
+Clustering trainIVFClusters(const std::vector<Vector>& training, const std::vector<Vector>& points, int requested, int seed);
 
 // checks that the query has the database dimension and only finite values, throws otherwise
 // every search calls it before generating candidates, so hashing never sees an invalid query

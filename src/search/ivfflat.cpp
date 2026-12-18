@@ -10,19 +10,19 @@ using namespace detail;
 
 // IVFFlat index: the full vectors are kept in one inverted list per k-means cluster
 struct IVFFlatSearch::Impl : DatabaseIndex {
-    // coarse centers, trained on a random sample of the database vectors
+    // coarse centers, trained on the given training vectors
     std::vector<Vector> centers;
     // database indices belonging to each cluster
     std::vector<std::vector<std::size_t>> lists;
 
-    Impl(const std::vector<Vector>& db, const std::vector<std::string>& names, int clusterCount, int seed)
+    Impl(const std::vector<Vector>& db, const std::vector<std::string>& names, const std::vector<Vector>& training, int clusterCount, int seed)
             : DatabaseIndex{db, names} {
         if(clusterCount <= 0)
             throw std::invalid_argument("IVFFlat kclusters must be strictly positive");
-        auto clustering = trainIVFClusters(database, clusterCount, seed);
+        auto clustering = trainIVFClusters(training, database, clusterCount, seed);
         centers = std::move(clustering.centers);
 
-        // all database vectors, not only the training sample, are in the list of their nearest center
+        // all database vectors, not only the training ones, are in the list of their nearest center
         lists.resize(centers.size());
         for(std::size_t i = 0; i < database.size(); ++i) {
             lists[clustering.assignments[i]].push_back(i);
@@ -39,8 +39,12 @@ struct IVFFlatSearch::Impl : DatabaseIndex {
     }
 };
 
+// trained on a random sample of the database vectors
 IVFFlatSearch::IVFFlatSearch(const std::vector<Vector>& db, const std::vector<std::string>& ids, int clusters, int probes, int seed)
-    : impl(std::make_shared<Impl>(db, ids, clusters, seed)), probes(checkedProbes(probes)) {}
+    : impl(std::make_shared<Impl>(db, ids, ivfTrainingSample(db, seed), clusters, seed)), probes(checkedProbes(probes)) {}
+
+IVFFlatSearch::IVFFlatSearch(const std::vector<Vector>& db, const std::vector<std::string>& ids, const std::vector<Vector>& training, int clusters, int probes, int seed)
+    : impl(std::make_shared<Impl>(db, ids, training, clusters, seed)), probes(checkedProbes(probes)) {}
 
 // copies the handle, so the trained index is shared rather than rebuilt
 IVFFlatSearch IVFFlatSearch::withProbes(int probe_count) const {

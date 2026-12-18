@@ -33,7 +33,7 @@ struct IVFPQSearch::Impl : DatabaseIndex {
     std::size_t subquantizers;
     // length of each subvector, the vector dimension divided by M
     std::size_t width;
-    // coarse centers, trained on a random sample of the database vectors
+    // coarse centers, trained on the coarse training vectors
     std::vector<Vector> centers;
     // database indices belonging to each coarse center
     std::vector<std::vector<std::size_t>> lists;
@@ -43,7 +43,7 @@ struct IVFPQSearch::Impl : DatabaseIndex {
     std::vector<std::uint16_t> codes;
 
     // trains the coarse clusters and the codebooks, then encodes the whole database
-    Impl(const std::vector<Vector>& db, const std::vector<std::string>& names, int clusterCount, int subCount, int bits, int seed)
+    Impl(const std::vector<Vector>& db, const std::vector<std::string>& names, const std::vector<Vector>& coarseTraining, const std::vector<Vector>& codebookTraining, int clusterCount, int subCount, int bits, int seed)
             : DatabaseIndex{db, names} {
         const int codeCount = checkedCodeCount(bits);
         if(clusterCount <= 0)
@@ -56,30 +56,29 @@ struct IVFPQSearch::Impl : DatabaseIndex {
             throw std::invalid_argument("IVFPQ subquantizers must divide vector dimension");
         width = database.front().size() / subquantizers;
 
-        auto coarse = trainIVFClusters(database, clusterCount, seed);
+        auto coarse = trainIVFClusters(coarseTraining, database, clusterCount, seed);
         centers = std::move(coarse.centers);
-        // all database vectors, not only the training sample, are in the list of their nearest center
+        // all database vectors, not only the training ones, are in the list of their nearest center
         const std::vector<std::size_t> coarse_assignments = std::move(coarse.assignments);
         lists.resize(centers.size());
         for(std::size_t i = 0; i < database.size(); ++i) {
             lists[coarse_assignments[i]].push_back(i);
         }
 
-        // residual of database vector i: the vector minus its coarse center
-        const auto residualOf = [&](std::size_t i, Vector& residual) {
-            const auto& center = centers[coarse_assignments[i]];
+        // residual of a vector: the vector minus the given coarse center
+        const auto residualOf = [&](const Vector& vector, std::size_t center, Vector& residual) {
             for(std::size_t d = 0; d < residual.size(); ++d)
-                residual[d] = database[i][d] - center[d];
+                residual[d] = vector[d] - centers[center][d];
         };
 
-        // the codebooks are trained on the residuals of all n database vectors, since without exact
-        // reranking the codebook quality bounds the accuracy
+        // the codebooks are trained on the residuals of the codebook training vectors
         // training[m] holds subvector m of every residual, one per row
-        const std::size_t trainingSize = database.size();
+        const std::size_t trainingSize = codebookTraining.size();
         std::vector<Matrix<double>> training(subquantizers, Matrix<double>(trainingSize, width));
         Vector residual(database.front().size());
         for(std::size_t i = 0; i < trainingSize; ++i) {
-            residualOf(i, residual);
+            // the residual from its own nearest coarse center
+            residualOf(codebookTraining[i], nearestCenters(codebookTraining[i], centers, 1).front(), residual);
             for(std::size_t m = 0; m < subquantizers; ++m)
                 std::copy(residual.begin() + m * width, residual.begin() + (m + 1) * width,
                           training[m].row(i));
@@ -98,7 +97,7 @@ struct IVFPQSearch::Impl : DatabaseIndex {
         // encode every residual: each subvector becomes the index of its nearest codebook entry
         codes.resize(database.size() * subquantizers);
         for(std::size_t i = 0; i < database.size(); ++i) {
-            residualOf(i, residual);
+            residualOf(database[i], coarse_assignments[i], residual);
             for(std::size_t m = 0; m < subquantizers; ++m) {
                 codes[i * subquantizers + m] = static_cast<std::uint16_t>(
                     nearest_center(residual.data() + m * width, codebooks[m]));
@@ -149,8 +148,14 @@ struct IVFPQSearch::Impl : DatabaseIndex {
     }
 };
 
+// coarse centers on a random sample, codebooks on the residuals of all n database vectors,
+// since without exact reranking the codebook quality bounds the accuracy
 IVFPQSearch::IVFPQSearch(const std::vector<Vector>& db, const std::vector<std::string>& ids, int clusters, int probes, int subquantizers, int bits, int seed)
-    : impl(std::make_shared<Impl>(db, ids, clusters, subquantizers, bits, seed)), probes(checkedProbes(probes)) {}
+    : impl(std::make_shared<Impl>(db, ids, ivfTrainingSample(db, seed), db, clusters, subquantizers, bits, seed)), probes(checkedProbes(probes)) {}
+
+// coarse centers and codebooks both on the training vectors
+IVFPQSearch::IVFPQSearch(const std::vector<Vector>& db, const std::vector<std::string>& ids, const std::vector<Vector>& training, int clusters, int probes, int subquantizers, int bits, int seed)
+    : impl(std::make_shared<Impl>(db, ids, training, training, clusters, subquantizers, bits, seed)), probes(checkedProbes(probes)) {}
 
 // copies the handle, so the trained index is shared rather than rebuilt
 IVFPQSearch IVFPQSearch::withProbes(int probe_count) const {

@@ -38,30 +38,43 @@ std::vector<std::size_t> nearestCenters(const Vector& query, const std::vector<V
     return result;
 }
 
-Clustering trainIVFClusters(const std::vector<Vector>& points, int requested, int seed) {
-    if(points.empty() || requested <= 0)
-        return {};
-    const std::size_t dim = points.front().size();
-    for(const auto& point : points) {
-        if(point.size() != dim)
-            throw std::invalid_argument("clustered vectors have inconsistent dimensions");
-    }
-
+std::vector<Vector> ivfTrainingSample(const std::vector<Vector>& points, int seed) {
     // the sample is the first ceil(sqrt(n)) entries of a seeded shuffle of the point indices
-    const std::size_t sampleSize = ivfTrainingSampleSize(points.size());
     std::vector<std::size_t> order(points.size());
     std::iota(order.begin(), order.end(), 0);
     std::mt19937 rng(seed);
     std::shuffle(order.begin(), order.end(), rng);
+    order.resize(ivfTrainingSampleSize(points.size()));
+
+    std::vector<Vector> sample;
+    sample.reserve(order.size());
+    for(const auto index : order)
+        sample.push_back(points[index]);
+    return sample;
+}
+
+Clustering trainIVFClusters(const std::vector<Vector>& training, const std::vector<Vector>& points, int requested, int seed) {
+    if(training.empty())
+        throw std::invalid_argument("IVF training set is empty");
+    if(requested <= 0)
+        return {};
+    const std::size_t dim = points.front().size();
+    for(const auto& vector : training) {
+        if(vector.size() != dim)
+            throw std::invalid_argument("training vectors have another dimension than the database");
+        if(!std::all_of(vector.begin(), vector.end(),
+                        [](double value) { return std::isfinite(value); }))
+            throw std::invalid_argument("training vectors contain non-finite values");
+    }
 
     // k-means works on a row-major matrix
-    Matrix<double> sample(sampleSize, dim);
-    for(std::size_t s = 0; s < sampleSize; ++s)
-        std::copy(points[order[s]].begin(), points[order[s]].end(), sample.row(s));
+    Matrix<double> rows(training.size(), dim);
+    for(std::size_t i = 0; i < training.size(); ++i)
+        std::copy(training[i].begin(), training[i].end(), rows.row(i));
 
     // k-means cannot form more clusters than it has points
-    const std::size_t k = std::min(static_cast<std::size_t>(requested), sampleSize);
-    const auto centers = image_search::kmeans(sample, k, seed).centers;
+    const std::size_t k = std::min(static_cast<std::size_t>(requested), training.size());
+    const auto centers = image_search::kmeans(rows, k, seed).centers;
 
     Clustering clustering;
     clustering.centers.reserve(centers.rows);

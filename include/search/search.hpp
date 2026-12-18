@@ -72,6 +72,7 @@ RetrievalMetrics computeRetrievalMetrics(const std::vector<std::string>& ranked_
 
 // number of vectors the IVF k-means is trained on, ceil(sqrt(n)) for a database of n vectors
 // it is also the largest number of IVF clusters that can be formed, larger requests are capped to it
+// the constructors with training vectors train on all of them instead, and cap at their count
 std::size_t ivfTrainingSampleSize(std::size_t database_size);
 
 // exhaustive search that compares the query with every database vector
@@ -150,6 +151,11 @@ private:
 public:
     IVFFlatSearch(const std::vector<std::vector<double>>& db_bows, const std::vector<std::string>& db_ids, int clusters, int probes, int seed = 1);
 
+    // the same index with the k-means trained on the training vectors instead of a database sample
+    // throws if there are no training vectors, or one has another dimension or non-finite values
+    IVFFlatSearch(const std::vector<std::vector<double>>& db_bows, const std::vector<std::string>& db_ids,
+                  const std::vector<std::vector<double>>& training, int clusters, int probes, int seed = 1);
+
     // a copy that shares the trained index but searches the given number of clusters
     IVFFlatSearch withProbes(int probe_count) const;
 
@@ -175,6 +181,12 @@ private:
 
 public:
     IVFPQSearch(const std::vector<std::vector<double>>& db_bows, const std::vector<std::string>& db_ids, int clusters, int probes, int subquantizers, int bits, int seed = 1);
+
+    // the same index with the k-means and the codebooks trained on the training vectors only
+    // the codebooks have min(2^bits, training size) entries, the same throws as IVFFlat
+    IVFPQSearch(const std::vector<std::vector<double>>& db_bows, const std::vector<std::string>& db_ids,
+                const std::vector<std::vector<double>>& training, int clusters, int probes,
+                int subquantizers, int bits, int seed = 1);
 
     // a copy that shares the trained index but searches the given number of clusters
     IVFPQSearch withProbes(int probe_count) const;

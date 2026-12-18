@@ -244,6 +244,48 @@ void testCandidateRetrieval() {
           "Hypercube TopC exceeded the candidate budget M");
 }
 
+// Test the IVF indexes trained on separate training vectors
+void testTrainedIVF() {
+    // 40 database and 8 training points in 4 dimensions
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<double> coordinate(0.0, 1.0);
+    std::vector<std::vector<double>> database(40, std::vector<double>(4));
+    std::vector<std::vector<double>> training(8, std::vector<double>(4));
+    std::vector<std::string> ids;
+    for(std::size_t i = 0; i < database.size(); ++i) {
+        for(double& value : database[i])
+            value = coordinate(rng);
+        ids.push_back("image" + std::to_string(i));
+    }
+    for(auto& point : training) {
+        for(double& value : point)
+            value = coordinate(rng);
+    }
+    const std::vector<double> query = {0.5, 0.5, 0.5, 0.5};
+
+    checkCandidateRetrieval(image_search::IVFFlatSearch(database, ids, training, 2, 2), query,
+                            "trained IVFFlat");
+    checkCandidateRetrieval(image_search::IVFPQSearch(database, ids, training, 2, 2, 2, 2), query,
+                            "trained IVFPQ");
+
+    // one training vector gives one cluster, which holds the whole database
+    const std::vector<std::vector<double>> single = {training.front()};
+    const image_search::IVFFlatSearch one_cluster(database, ids, single, 4, 1);
+    check(one_cluster.candidates(query, "query", 10).candidates_examined == database.size(),
+          "kclusters was not capped at the training size");
+
+    // no training vectors, another dimension, a NaN
+    const std::vector<std::vector<double>> empty;
+    const std::vector<std::vector<double>> short_vector = {{0.1, 0.2, 0.3}};
+    const std::vector<std::vector<double>> not_finite = {{0.1, std::nan(""), 0.3, 0.4}};
+    for(const auto* invalid : {&empty, &short_vector, &not_finite}) {
+        checkThrows([&] { image_search::IVFFlatSearch(database, ids, *invalid, 2, 2); },
+                    "IVFFlat accepted invalid training vectors");
+        checkThrows([&] { image_search::IVFPQSearch(database, ids, *invalid, 2, 2, 2, 2); },
+                    "IVFPQ accepted invalid training vectors");
+    }
+}
+
 // Test Recall@5, Recall@10 and AP@10 of a ranking before and after reranking
 void testRetrievalMetrics() {
     // relevant at ranks 1, 3, 6, 10; v_b/2 other sequence; rank 11 ignored
@@ -1392,6 +1434,7 @@ int main() {
         testExactSearch();
         testDatasetPaths();
         testCandidateRetrieval();
+        testTrainedIVF();
         testRetrievalMetrics();
         testSearchArgs();
         testRunArgs();
