@@ -1281,7 +1281,7 @@ void testRetrievalResultsOutput() {
     std::filesystem::remove(path);
 }
 
-// Test the fixed results lines: fractions, success and every NA case
+// Test the fixed results and summary lines: fractions, success and every NA case
 void testFixedResultsOutput() {
     std::vector<image_search::CatalogImage> catalog(4);
     catalog[0].id = "v_bird/1";
@@ -1307,6 +1307,17 @@ void testFixedResultsOutput() {
                   "v_bird/1\tv_bird/4\t3\t1\t0.333333\t0\tNA\t0\tNA\t0\t1.500000\t0.000000\n"
                   "v_bird/1\tv_bird/4\t0\t0\tNA\t0\tNA\t0\tNA\t0\t1.000000\t0.000000\n",
           "fixed results lines are wrong");
+
+    // means over the defined values, success over all 4 pairs
+    // lg: no pair with matches, every mean NA
+    image_search::write_fixed_summary(path, "validation", {success, far, invalid, empty},
+                                      {empty, empty});
+    std::ifstream summary(path);
+    const std::string lines((std::istreambuf_iterator<char>(summary)), std::istreambuf_iterator<char>());
+    // (0.6 + 0.2 + 1/3) / 3, (0.75 + 0.5) / 2, (4 + 7) / 2, 1 / 4
+    check(lines == "validation\tclassic\t0.377778\t0.625000\t5.500000\t0.250000\n"
+                   "validation\tlg\tNA\tNA\tNA\t0.000000\n",
+          "summary-fixed.tsv lines are wrong");
     std::filesystem::remove(path);
 }
 

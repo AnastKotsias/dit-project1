@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iomanip>
 #include <locale>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -23,6 +24,71 @@ void check_write(std::ofstream& output, const std::filesystem::path& path) {
     output.close();
     if(!output)
         throw std::runtime_error("could not write " + path.string());
+}
+
+// a value, or NA where it is not defined
+void write_value(std::ofstream& output, const std::optional<double>& value) {
+    if(value)
+        output << *value;
+    else
+        output << "NA";
+}
+
+// gt_matches / matches, also for an invalid H
+std::optional<double> gt_fraction(const FixedPairResult& result) {
+    if(result.matches == 0)
+        return std::nullopt;
+    return static_cast<double>(result.gt_matches) / static_cast<double>(result.matches);
+}
+
+// inliers / matches, only for a valid H
+std::optional<double> est_fraction(const FixedPairResult& result) {
+    if(result.matches == 0 || !result.valid)
+        return std::nullopt;
+    return static_cast<double>(result.inliers) / static_cast<double>(result.matches);
+}
+
+bool succeeded(const FixedPairResult& result) {
+    return result.corner_px && *result.corner_px < kSuccessCornerPx;
+}
+
+// mean of the defined values, NA if none is
+std::optional<double> mean_of(const std::vector<std::optional<double>>& values) {
+    double sum = 0.0;
+    std::size_t count = 0;
+    for(const auto& value : values) {
+        if(value) {
+            sum += *value;
+            ++count;
+        }
+    }
+    if(count == 0)
+        return std::nullopt;
+    return sum / static_cast<double>(count);
+}
+
+// one summary-fixed.tsv line of a matcher
+void write_summary_line(std::ofstream& output, const std::string& split, const char* matcher,
+                        const std::vector<FixedPairResult>& results) {
+    std::vector<std::optional<double>> gt;
+    std::vector<std::optional<double>> est;
+    std::vector<std::optional<double>> corner;
+    std::size_t successes = 0;
+    for(const auto& result : results) {
+        gt.push_back(gt_fraction(result));
+        est.push_back(est_fraction(result));
+        corner.push_back(result.corner_px);
+        successes += succeeded(result) ? 1 : 0;
+    }
+    output << split << '\t' << matcher << '\t';
+    write_value(output, mean_of(gt));
+    output << '\t';
+    write_value(output, mean_of(est));
+    output << '\t';
+    write_value(output, mean_of(corner));
+    // failed estimates stay in the denominator
+    output << '\t' << static_cast<double>(successes) / static_cast<double>(results.size())
+           << '\n';
 }
 
 // one queries.tsv line of a matcher
@@ -136,29 +202,26 @@ void write_fixed_results(const std::filesystem::path& path,
     auto output = open_output(path);
     output << std::fixed << std::setprecision(6);
     for(const auto& result : results) {
-        const double matches = static_cast<double>(result.matches);
         output << catalog[result.query].id << '\t' << catalog[result.target].id << '\t'
                << result.matches << '\t' << result.gt_matches << '\t';
-        // gt_matches / matches, also for an invalid H
-        if(result.matches > 0)
-            output << result.gt_matches / matches;
-        else
-            output << "NA";
+        write_value(output, gt_fraction(result));
         output << '\t' << result.inliers << '\t';
-        // inliers / matches, only for a valid H
-        if(result.matches > 0 && result.valid)
-            output << result.inliers / matches;
-        else
-            output << "NA";
+        write_value(output, est_fraction(result));
         output << '\t' << (result.valid ? 1 : 0) << '\t';
-        if(result.corner_px)
-            output << *result.corner_px;
-        else
-            output << "NA";
-        const bool success = result.corner_px && *result.corner_px < kSuccessCornerPx;
-        output << '\t' << (success ? 1 : 0) << '\t' << result.match_ms << '\t'
+        write_value(output, result.corner_px);
+        output << '\t' << (succeeded(result) ? 1 : 0) << '\t' << result.match_ms << '\t'
                << result.ransac_ms << '\n';
     }
+    check_write(output, path);
+}
+
+void write_fixed_summary(const std::filesystem::path& path, const std::string& split,
+                         const std::vector<FixedPairResult>& classic,
+                         const std::vector<FixedPairResult>& lightglue) {
+    auto output = open_output(path);
+    output << std::fixed << std::setprecision(6);
+    write_summary_line(output, split, "classic", classic);
+    write_summary_line(output, split, "lg", lightglue);
     check_write(output, path);
 }
 

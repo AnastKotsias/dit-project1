@@ -497,6 +497,8 @@ void run_verification(const RunArgs& args) {
                                  load_features, args.ransac.tau);
         write_fixed_results(out / "results-classic.tsv", classic_pairs, catalog);
         write_fixed_results(out / "results-lg.tsv", lightglue_pairs, catalog);
+        write_fixed_summary(out / "summary-fixed.tsv", args.set_type, classic_pairs,
+                            lightglue_pairs);
     }
     std::cout << pairs.size() << " pairs matched and geometrically verified\n";
 }

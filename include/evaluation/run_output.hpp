@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace image_search {
@@ -96,6 +97,15 @@ void write_retrieval_results(const std::filesystem::path& path,
 void write_fixed_results(const std::filesystem::path& path,
                          const std::vector<FixedPairResult>& results,
                          const std::vector<CatalogImage>& catalog);
+
+// summary-fixed.tsv: a classic line, then an lg line
+// split matcher mean_gt_fraction mean_est_fraction mean_corner_px success_rate
+// means over the pairs with the field defined, NA if no pair has it
+// success_rate over all pairs, failed estimates included
+// throws if the file cannot be written
+void write_fixed_summary(const std::filesystem::path& path, const std::string& split,
+                         const std::vector<FixedPairResult>& classic,
+                         const std::vector<FixedPairResult>& lightglue);
 
 // queries.tsv: per query a classic line, then an lg line, even for an empty list
 // query_id matcher candidates recall_C ann_overlap_C R5_before R10_before AP10_before
