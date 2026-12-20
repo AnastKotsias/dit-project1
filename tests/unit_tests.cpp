@@ -636,6 +636,49 @@ void testPairsOutput() {
     }, "a pairs.tsv in a missing directory was accepted");
 }
 
+// Test reading a matcher TSV back: one record per pair, ids, indices, time
+void testReadMatches() {
+    std::vector<image_search::CatalogImage> catalog(3);
+    catalog[0].id = "v_bird/1";
+    catalog[1].id = "v_bird/4";
+    catalog[2].id = "im7.jpg";
+    // m = 10, 3 and 5 points
+    catalog[0].count = 10;
+    catalog[1].count = 3;
+    catalog[2].count = 5;
+    const std::vector<image_search::ImagePair> pairs = {{0, 2, 1}, {0, 1, 2}};
+    const auto path = std::filesystem::temp_directory_path() / "image_search_lg.tsv";
+    const auto read = [&](const std::string& text) {
+        std::ofstream(path) << text;
+        return image_search::read_matches(path, pairs, catalog);
+    };
+
+    // the lines of write_matches, K = 0 with 4 fields
+    const std::string valid = "v_bird/1\tim7.jpg\t0\t0.25\n"
+                              "v_bird/1\tv_bird/4\t2\t3.4\t7\t2\t9\t1\n";
+    const auto matches = read(valid);
+    check(matches.size() == 2 && matches[0].matches.empty() && near(matches[0].match_ms, 0.25) &&
+              matches[1].matches.size() == 2 && matches[1].matches[1].query == 9 &&
+              matches[1].matches[1].target == 1 && near(matches[1].match_ms, 3.4),
+          "matcher TSV was not read back");
+
+    checkThrows([&] { read("v_bird/1\tim7.jpg\t0\t0.25\n"); }, "a missing record was accepted");
+    checkThrows([&] { read(valid + "v_bird/1\tim7.jpg\t0\t0.25\n"); },
+                "an extra record was accepted");
+    checkThrows([&] { read("v_bird/1\tv_bird/4\t0\t0.25\nv_bird/1\tim7.jpg\t0\t1.0\n"); },
+                "records of other pairs were accepted");
+    // v_bird/4 has 3 points, indices 0..2
+    checkThrows([&] { read("v_bird/1\tim7.jpg\t0\t0.25\nv_bird/1\tv_bird/4\t1\t3.4\t7\t3\n"); },
+                "a point index out of range was accepted");
+    checkThrows([&] { read("v_bird/1\tim7.jpg\t0\t0.25\nv_bird/1\tv_bird/4\t2\t3.4\t7\t2\t9\n"); },
+                "an odd number of indices was accepted");
+    checkThrows([&] { read("v_bird/1\tim7.jpg\t0\tnan\nv_bird/1\tv_bird/4\t0\t3.4\n"); },
+                "a time that is not finite was accepted");
+    checkThrows([&] { read("v_bird/1\tim7.jpg\t0\t0.25ms\nv_bird/1\tv_bird/4\t0\t3.4\n"); },
+                "a time with trailing text was accepted");
+    std::filesystem::remove(path);
+}
+
 // Test both cache files: exact round trip, keys, other keys and damaged files rejected
 void testCache() {
     const auto directory = std::filesystem::temp_directory_path() / "image_search_cache";
@@ -1709,6 +1752,7 @@ int main() {
         testLocalFeatureFile();
         testAnnOverlap();
         testPairsOutput();
+        testReadMatches();
         testCache();
         testBowRecordIndices();
         testLocalFeatures();

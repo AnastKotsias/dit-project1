@@ -1,12 +1,17 @@
 #include "evaluation/run_output.hpp"
 
+#include <charconv>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <locale>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <unordered_set>
+#include <utility>
 
 namespace image_search {
 
@@ -24,6 +29,16 @@ void check_write(std::ofstream& output, const std::filesystem::path& path) {
     output.close();
     if(!output)
         throw std::runtime_error("could not write " + path.string());
+}
+
+// whole field as a number, rejects text like "12x"
+template<typename Number>
+Number parse_number(const std::string& field, const std::string& where) {
+    Number value{};
+    const auto [end, error] = std::from_chars(field.data(), field.data() + field.size(), value);
+    if(error != std::errc() || end != field.data() + field.size())
+        throw std::runtime_error("invalid number in " + where);
+    return value;
 }
 
 // a value, or NA where it is not defined
@@ -162,6 +177,55 @@ void write_matches(const std::filesystem::path& path, const std::vector<ImagePai
         output << '\n';
     }
     check_write(output, path);
+}
+
+std::vector<PairMatches> read_matches(const std::filesystem::path& path,
+                                      const std::vector<ImagePair>& pairs,
+                                      const std::vector<CatalogImage>& catalog) {
+    std::ifstream input(path);
+    if(!input)
+        throw std::runtime_error("could not open " + path.string());
+
+    std::vector<PairMatches> matches;
+    matches.reserve(pairs.size());
+    std::string line;
+    for(std::size_t i = 0; i < pairs.size(); ++i) {
+        const auto& query = catalog[pairs[i].query];
+        const auto& target = catalog[pairs[i].target];
+        // line i + 1 holds pair i
+        const std::string where = path.string() + " line " + std::to_string(i + 1);
+        if(!std::getline(input, line))
+            throw std::runtime_error(where + " is missing");
+        std::vector<std::string> fields;
+        std::istringstream stream(line);
+        for(std::string field; std::getline(stream, field, '\t');)
+            fields.push_back(field);
+        if(fields.size() < 4 || fields[0] != query.id || fields[1] != target.id)
+            throw std::runtime_error(where + " is not the pair " + query.id + " " + target.id);
+
+        // K, ms, then exactly 2K indices
+        const auto count = parse_number<std::size_t>(fields[2], where);
+        if((fields.size() - 4) % 2 != 0 || count != (fields.size() - 4) / 2)
+            throw std::runtime_error(where + " does not hold 2K point indices");
+        PairMatches pair_matches;
+        pair_matches.match_ms = parse_number<double>(fields[3], where);
+        // from_chars also reads inf and nan
+        if(!std::isfinite(pair_matches.match_ms) || pair_matches.match_ms < 0.0)
+            throw std::runtime_error(where + " has an invalid time");
+        pair_matches.matches.reserve(count);
+        for(std::size_t m = 0; m < count; ++m) {
+            const auto query_index = parse_number<std::size_t>(fields[4 + 2 * m], where);
+            const auto target_index = parse_number<std::size_t>(fields[5 + 2 * m], where);
+            // indices from 0 within each image
+            if(query_index >= query.count || target_index >= target.count)
+                throw std::runtime_error(where + " has a point index out of range");
+            pair_matches.matches.push_back({query_index, target_index});
+        }
+        matches.push_back(std::move(pair_matches));
+    }
+    if(std::getline(input, line))
+        throw std::runtime_error(path.string() + " has more records than pairs");
+    return matches;
 }
 
 void write_retrieval_results(const std::filesystem::path& path,

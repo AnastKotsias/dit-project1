@@ -80,6 +80,13 @@ void write_matches(const std::filesystem::path& path, const std::vector<ImagePai
                    const std::vector<PairMatches>& matches,
                    const std::vector<CatalogImage>& catalog);
 
+// matcher TSV back, e.g. lg.tsv: exactly one record per pair, in the given order
+// checks the ids, 2K indices, each below the point count m of its image, a finite time
+// throws on a missing, extra or malformed record
+std::vector<PairMatches> read_matches(const std::filesystem::path& path,
+                                      const std::vector<ImagePair>& pairs,
+                                      const std::vector<CatalogImage>& catalog);
+
 // retrieval results TSV: one line per candidate, in final order within each query
 // query_id target_id rank_before rank_after matches valid_H inliers median_px
 // median_px NA without a valid homography
