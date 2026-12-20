@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <locale>
 #include <stdexcept>
+#include <unordered_set>
 
 namespace image_search {
 
@@ -24,6 +25,17 @@ void check_write(std::ofstream& output, const std::filesystem::path& path) {
 }
 
 }  // namespace
+
+double ann_overlap(const std::vector<SearchCandidate>& approximate,
+                   const std::vector<SearchCandidate>& exact) {
+    std::unordered_set<std::size_t> exact_images;
+    for(const auto& candidate : exact)
+        exact_images.insert(candidate.database_index);
+    std::size_t common = 0;
+    for(const auto& candidate : approximate)
+        common += exact_images.count(candidate.database_index);
+    return static_cast<double>(common) / static_cast<double>(exact.size());
+}
 
 void write_pairs(const std::filesystem::path& path, const std::vector<ImagePair>& pairs,
                  const std::vector<CatalogImage>& catalog) {

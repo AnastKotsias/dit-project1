@@ -4,6 +4,7 @@
 #include "data/prepared_cache.hpp"
 #include "geometry/descriptor_matching.hpp"
 #include "geometry/geometric_verification.hpp"
+#include "search/search.hpp"
 
 #include <cstddef>
 #include <filesystem>
@@ -31,6 +32,11 @@ struct QueryVerification {
     // RANSAC of every pair and the final sort
     double verify_ms = 0.0;
 };
+
+// ann_overlap_C = |approximate ∩ exact| / |exact|, the same images compared
+// exact: TopC of the exhaustive search on the same database, never empty
+double ann_overlap(const std::vector<SearchCandidate>& approximate,
+                   const std::vector<SearchCandidate>& exact);
 
 // pairs.tsv: "query_id target_id rank" per pair, in the given order
 // throws if the file cannot be written

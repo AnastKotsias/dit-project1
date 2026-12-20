@@ -13,6 +13,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -318,6 +319,8 @@ void run_verification(const RunArgs& args) {
     CandidateGroups groups;
     double search_ms = 0.0;
     std::size_t below_c = 0;
+    // ann_overlap_C of every query
+    std::vector<double> overlaps;
     if(args.mode == "fixed") {
         groups = fixed_candidates(images, catalog);
     } else {
@@ -368,6 +371,16 @@ void run_verification(const RunArgs& args) {
             below_c += result.candidates.size() < args.candidate_count ? 1 : 0;
         }
 
+        // the exact method agrees with itself
+        overlaps.assign(results.size(), 1.0);
+        if(args.method != "exact") {
+            // exact TopC of the same database, after the timed search
+            const auto exact = search_queries(ExactSearch(database, database_ids), queries,
+                                              query_ids, args.candidate_count);
+            for(std::size_t q = 0; q < results.size(); ++q)
+                overlaps[q] = ann_overlap(results[q].candidates, exact[q].candidates);
+        }
+
         groups = retrieval_candidates(results, images, catalog);
     }
 
@@ -378,7 +391,9 @@ void run_verification(const RunArgs& args) {
         std::cout << pairs.size() << " pairs, mean search "
                   << search_ms / images.queries.size() << " ms, "
                   << below_c << " queries with fewer than " << args.candidate_count
-                  << " candidates\n";
+                  << " candidates, mean ann overlap "
+                  << std::accumulate(overlaps.begin(), overlaps.end(), 0.0) / overlaps.size()
+                  << '\n';
     }
 
     LocalFeatureFile local_file(cache / "local.f32");

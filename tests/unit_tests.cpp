@@ -591,6 +591,20 @@ void testLocalFeatureFile() {
     std::filesystem::remove(path);
 }
 
+// Test ann_overlap_C: common images over the exact list, order ignored
+void testAnnOverlap() {
+    const std::vector<image_search::SearchCandidate> exact = {
+        {4, 0, "a"}, {7, 1, "b"}, {2, 2, "c"}, {9, 3, "d"}};
+    // 7 and 4 in another order, 5 not in the exact list
+    const std::vector<image_search::SearchCandidate> approximate = {
+        {7, 0, "b"}, {5, 1, "e"}, {4, 2, "a"}};
+    check(near(image_search::ann_overlap(approximate, exact), 0.5),
+          "ann overlap is not over the exact list");
+    check(near(image_search::ann_overlap(exact, exact), 1.0) &&
+              image_search::ann_overlap({}, exact) == 0.0,
+          "ann overlap of the same or an empty list is wrong");
+}
+
 // Test the pairs.tsv lines: ids of both images and the rank
 void testPairsOutput() {
     std::vector<image_search::CatalogImage> catalog(3);
@@ -1596,6 +1610,7 @@ int main() {
         testRunArgs();
         testPreparedCache();
         testLocalFeatureFile();
+        testAnnOverlap();
         testPairsOutput();
         testCache();
         testBowRecordIndices();
