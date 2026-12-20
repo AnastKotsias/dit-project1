@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <locale>
 #include <stdexcept>
+#include <string>
 #include <unordered_set>
 
 namespace image_search {
@@ -22,6 +23,37 @@ void check_write(std::ofstream& output, const std::filesystem::path& path) {
     output.close();
     if(!output)
         throw std::runtime_error("could not write " + path.string());
+}
+
+// one queries.tsv line of a matcher
+void write_query_line(std::ofstream& output, const std::string& query_id, const char* matcher,
+                      const QueryRetrieval& retrieval, const QueryVerification& verified,
+                      const std::vector<CatalogImage>& catalog) {
+    // v_bird/1 -> v_bird, relevant v_bird/2..6
+    const auto sequence = query_id.substr(0, query_id.find('/'));
+    const auto& ranking = verified.ranking;
+    // the initial ranks are the positions 0..c-1 of the list
+    std::vector<std::string> before(ranking.size());
+    std::vector<std::string> after;
+    after.reserve(ranking.size());
+    std::size_t relevant = 0;
+    for(const auto& verification : ranking) {
+        const auto& id = catalog[verification.candidate.database_index].id;
+        before[verification.candidate.original_rank] = id;
+        after.push_back(id);
+        // the query I1 is not in the database
+        relevant += id.compare(0, sequence.size() + 1, sequence + "/") == 0 ? 1 : 0;
+    }
+    const auto metrics_before = computeRetrievalMetrics(before, sequence);
+    const auto metrics_after = computeRetrievalMetrics(after, sequence);
+    // the common search time counts for both matchers
+    const double total_ms = retrieval.search_ms + verified.match_ms + verified.verify_ms;
+    output << query_id << '\t' << matcher << '\t' << ranking.size() << '\t' << relevant / 5.0
+           << '\t' << retrieval.ann_overlap << '\t' << metrics_before.recall_5 << '\t'
+           << metrics_before.recall_10 << '\t' << metrics_before.ap_10 << '\t'
+           << metrics_after.recall_5 << '\t' << metrics_after.recall_10 << '\t'
+           << metrics_after.ap_10 << '\t' << retrieval.search_ms << '\t' << verified.match_ms
+           << '\t' << verified.verify_ms << '\t' << total_ms << '\n';
 }
 
 }  // namespace
@@ -94,6 +126,26 @@ void write_retrieval_results(const std::filesystem::path& path,
                 output << "NA";
             output << '\n';
         }
+    }
+    check_write(output, path);
+}
+
+void write_query_results(const std::filesystem::path& path,
+                         const std::vector<std::size_t>& queries,
+                         const std::vector<QueryRetrieval>& retrievals,
+                         const std::vector<QueryVerification>& classic,
+                         const std::vector<QueryVerification>& lightglue,
+                         const std::vector<CatalogImage>& catalog) {
+    if(retrievals.size() != queries.size() || classic.size() != queries.size() ||
+       lightglue.size() != queries.size())
+        throw std::invalid_argument("query, retrieval and ranking counts differ");
+
+    auto output = open_output(path);
+    output << std::fixed << std::setprecision(6);
+    for(std::size_t q = 0; q < queries.size(); ++q) {
+        const auto& query_id = catalog[queries[q]].id;
+        write_query_line(output, query_id, "classic", retrievals[q], classic[q], catalog);
+        write_query_line(output, query_id, "lg", retrievals[q], lightglue[q], catalog);
     }
     check_write(output, path);
 }

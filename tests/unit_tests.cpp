@@ -1281,6 +1281,45 @@ void testRetrievalResultsOutput() {
     std::filesystem::remove(path);
 }
 
+// Test the queries.tsv lines: metrics before and after, times, an empty list
+void testQueryResultsOutput() {
+    std::vector<image_search::CatalogImage> catalog(4);
+    catalog[0].id = "v_bird/1";
+    catalog[1].id = "v_bird/4";
+    catalog[2].id = "im7.jpg";
+    catalog[3].id = "i_dome/1";
+    // initial order im7.jpg, v_bird/4
+    image_search::CandidateVerification distractor;
+    distractor.candidate = {2, 0, "im7.jpg"};
+    image_search::CandidateVerification relevant;
+    relevant.candidate = {1, 1, "v_bird/4"};
+    // classic moves v_bird/4 to rank 1, lg keeps the initial order
+    const std::vector<image_search::QueryVerification> classic = {
+        {{relevant, distractor}, 2.0, 1.25}, {{}, 0.0, 0.0}};
+    const std::vector<image_search::QueryVerification> lightglue = {
+        {{distractor, relevant}, 10.0, 0.5}, {{}, 0.0, 0.0}};
+    const std::vector<image_search::QueryRetrieval> retrievals = {{0.5, 1.0}, {0.25, 0.0}};
+    const auto path = std::filesystem::temp_directory_path() / "image_search_queries.tsv";
+    image_search::write_query_results(path, {0, 3}, retrievals, classic, lightglue, catalog);
+    std::ifstream file(path);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    // AP@10 before 1/2 / 5, after 1/1 / 5; total = search + match + verify
+    check(text ==
+              "v_bird/1\tclassic\t2\t0.200000\t1.000000\t0.200000\t0.200000\t0.100000\t"
+              "0.200000\t0.200000\t0.200000\t0.500000\t2.000000\t1.250000\t3.750000\n"
+              "v_bird/1\tlg\t2\t0.200000\t1.000000\t0.200000\t0.200000\t0.100000\t"
+              "0.200000\t0.200000\t0.100000\t0.500000\t10.000000\t0.500000\t11.000000\n"
+              "i_dome/1\tclassic\t0\t0.000000\t0.000000\t0.000000\t0.000000\t0.000000\t"
+              "0.000000\t0.000000\t0.000000\t0.250000\t0.000000\t0.000000\t0.250000\n"
+              "i_dome/1\tlg\t0\t0.000000\t0.000000\t0.000000\t0.000000\t0.000000\t"
+              "0.000000\t0.000000\t0.000000\t0.250000\t0.000000\t0.000000\t0.250000\n",
+          "queries.tsv lines are wrong");
+    checkThrows([&] {
+        image_search::write_query_results(path, {0, 3}, retrievals, classic, {}, catalog);
+    }, "queries of another ranking count were written");
+    std::filesystem::remove(path);
+}
+
 // Test the HPatches ground-truth homography path and file parsing
 void testGroundTruthHomography() {
     check(image_search::ground_truth_homography_path("hp", "v_bird", 2) ==
@@ -1625,6 +1664,7 @@ int main() {
         testCandidateVerification();
         testReranking();
         testRetrievalResultsOutput();
+        testQueryResultsOutput();
         testGroundTruthHomography();
         testCornerError();
         testRelevantPairEvaluation();

@@ -29,8 +29,17 @@ struct PairMatches {
 struct QueryVerification {
     // final order in retrieval, pairs.tsv order in fixed
     std::vector<CandidateVerification> ranking;
+    // matcher times of all its pairs
+    double match_ms = 0.0;
     // RANSAC of every pair and the final sort
     double verify_ms = 0.0;
+};
+
+// the retrieval of one query, the same for both matchers
+struct QueryRetrieval {
+    double search_ms = 0.0;
+    // ann_overlap_C, 1 for the exact method
+    double ann_overlap = 1.0;
 };
 
 // ann_overlap_C = |approximate ∩ exact| / |exact|, the same images compared
@@ -57,6 +66,17 @@ void write_retrieval_results(const std::filesystem::path& path,
                              const std::vector<std::size_t>& queries,
                              const std::vector<QueryVerification>& verified,
                              const std::vector<CatalogImage>& catalog);
+
+// queries.tsv: per query a classic line, then an lg line, even for an empty list
+// query_id matcher candidates recall_C ann_overlap_C R5_before R10_before AP10_before
+// R5_after R10_after AP10_after search_ms match_ms verify_ms total_ms
+// throws if the counts differ or the file cannot be written
+void write_query_results(const std::filesystem::path& path,
+                         const std::vector<std::size_t>& queries,
+                         const std::vector<QueryRetrieval>& retrievals,
+                         const std::vector<QueryVerification>& classic,
+                         const std::vector<QueryVerification>& lightglue,
+                         const std::vector<CatalogImage>& catalog);
 
 }  // namespace image_search
 

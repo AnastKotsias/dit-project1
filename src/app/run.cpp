@@ -13,7 +13,6 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
-#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -274,6 +273,7 @@ std::vector<QueryVerification> verify_matches(
             CandidateVerification verification;
             verification.candidate = candidate;
             verification.match_count = pair_matches.matches.size();
+            verified[q].match_ms += pair_matches.match_ms;
             const auto start = std::chrono::steady_clock::now();
             verification.homography = estimate_homography_ransac(correspondences, config);
             verification.ransac_ms = std::chrono::duration<double, std::milli>(
@@ -317,10 +317,9 @@ void run_verification(const RunArgs& args) {
     std::filesystem::create_directories(out);
 
     CandidateGroups groups;
-    double search_ms = 0.0;
     std::size_t below_c = 0;
-    // ann_overlap_C of every query
-    std::vector<double> overlaps;
+    // search time and ann_overlap_C of every query
+    std::vector<QueryRetrieval> retrievals;
     if(args.mode == "fixed") {
         groups = fixed_candidates(images, catalog);
     } else {
@@ -366,19 +365,19 @@ void run_verification(const RunArgs& args) {
         const auto queries = rows_of(vectors, images.queries);
         const auto results = search_queries(index, queries, query_ids, args.candidate_count);
 
-        for(const auto& result : results) {
-            search_ms += result.query_time_ms;
-            below_c += result.candidates.size() < args.candidate_count ? 1 : 0;
+        retrievals.resize(results.size());
+        for(std::size_t q = 0; q < results.size(); ++q) {
+            retrievals[q].search_ms = results[q].query_time_ms;
+            below_c += results[q].candidates.size() < args.candidate_count ? 1 : 0;
         }
 
-        // the exact method agrees with itself
-        overlaps.assign(results.size(), 1.0);
         if(args.method != "exact") {
             // exact TopC of the same database, after the timed search
             const auto exact = search_queries(ExactSearch(database, database_ids), queries,
                                               query_ids, args.candidate_count);
             for(std::size_t q = 0; q < results.size(); ++q)
-                overlaps[q] = ann_overlap(results[q].candidates, exact[q].candidates);
+                retrievals[q].ann_overlap =
+                    ann_overlap(results[q].candidates, exact[q].candidates);
         }
 
         groups = retrieval_candidates(results, images, catalog);
@@ -388,12 +387,15 @@ void run_verification(const RunArgs& args) {
     write_pairs(out / "pairs.tsv", pairs, catalog);
 
     if(args.mode == "retrieval" && !images.queries.empty()) {
-        std::cout << pairs.size() << " pairs, mean search "
-                  << search_ms / images.queries.size() << " ms, "
-                  << below_c << " queries with fewer than " << args.candidate_count
-                  << " candidates, mean ann overlap "
-                  << std::accumulate(overlaps.begin(), overlaps.end(), 0.0) / overlaps.size()
-                  << '\n';
+        double search_ms = 0.0;
+        double overlap = 0.0;
+        for(const auto& retrieval : retrievals) {
+            search_ms += retrieval.search_ms;
+            overlap += retrieval.ann_overlap;
+        }
+        std::cout << pairs.size() << " pairs, mean search " << search_ms / retrievals.size()
+                  << " ms, " << below_c << " queries with fewer than " << args.candidate_count
+                  << " candidates, mean ann overlap " << overlap / retrievals.size() << '\n';
     }
 
     LocalFeatureFile local_file(cache / "local.f32");
@@ -424,6 +426,8 @@ void run_verification(const RunArgs& args) {
                                 catalog);
         write_retrieval_results(out / "results-lg.tsv", images.queries, lightglue_verified,
                                 catalog);
+        write_query_results(out / "queries.tsv", images.queries, retrievals, classic_verified,
+                            lightglue_verified, catalog);
     }
     std::cout << pairs.size() << " pairs matched and geometrically verified\n";
 }
