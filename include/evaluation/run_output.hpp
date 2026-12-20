@@ -3,6 +3,7 @@
 
 #include "data/prepared_cache.hpp"
 #include "geometry/descriptor_matching.hpp"
+#include "geometry/geometric_verification.hpp"
 
 #include <cstddef>
 #include <filesystem>
@@ -21,6 +22,14 @@ struct ImagePair {
 struct PairMatches {
     std::vector<IndexMatch> matches;
     double match_ms = 0.0;
+};
+
+// the verified pairs of one query
+struct QueryVerification {
+    // final order in retrieval, pairs.tsv order in fixed
+    std::vector<CandidateVerification> ranking;
+    // RANSAC of every pair and the final sort
+    double verify_ms = 0.0;
 };
 
 // pairs.tsv: "query_id target_id rank" per pair, in the given order

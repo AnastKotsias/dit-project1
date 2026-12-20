@@ -241,18 +241,19 @@ std::vector<PairMatches> read_lightglue_matches(
     return matches;
 }
 
-// Pairs each matcher result with its candidate, converts point indices to image coordinates and runs RANSAC
-std::vector<std::vector<CandidateVerification>> verify_matches(
+// RANSAC on the matches of every pair, then the final order of each query
+// verify_ms: RANSAC and sort only, features already read
+std::vector<QueryVerification> verify_matches(
     const CandidateGroups& groups, const std::vector<PairMatches>& matches,
     const RunImages& images,
     const std::function<const StoredFeatures&(std::size_t)>& load_features,
     const RansacConfig& config, bool rerank) {
     std::size_t pair_index = 0;
     std::size_t valid_homographies = 0;
-    double total_ransac_ms = 0.0;
-    std::vector<std::vector<CandidateVerification>> rankings(groups.size());
+    double total_verify_ms = 0.0;
+    std::vector<QueryVerification> verified(groups.size());
     for(std::size_t q = 0; q < groups.size(); ++q) {
-        auto& ranking = rankings[q];
+        auto& ranking = verified[q].ranking;
         ranking.reserve(groups[q].size());
         const auto& query = load_features(images.queries[q]);
         for(const auto& candidate : groups[q]) {
@@ -269,28 +270,33 @@ std::vector<std::vector<CandidateVerification>> verify_matches(
                                            0.0, match.query, match.target});
             }
 
-            const auto start = std::chrono::steady_clock::now();
-            const auto homography = estimate_homography_ransac(correspondences, config);
-            const double ransac_ms = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - start).count();
-            total_ransac_ms += ransac_ms;
-
             CandidateVerification verification;
             verification.candidate = candidate;
             verification.match_count = pair_matches.matches.size();
-            verification.homography = homography;
-            valid_homographies += homography.valid ? 1 : 0;
+            const auto start = std::chrono::steady_clock::now();
+            verification.homography = estimate_homography_ransac(correspondences, config);
+            verification.ransac_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+            verified[q].verify_ms += verification.ransac_ms;
+            valid_homographies += verification.homography.valid ? 1 : 0;
             ranking.push_back(std::move(verification));
             ++pair_index;
         }
-        if(rerank)
+        if(rerank) {
+            // the final sort counts in verify_ms
+            const auto start = std::chrono::steady_clock::now();
             ranking = rerank_candidates(std::move(ranking));
+            verified[q].verify_ms += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+        }
+        total_verify_ms += verified[q].verify_ms;
     }
     if(pair_index != matches.size())
         throw std::runtime_error("matcher output contains unmatched pair records");
     std::cout << valid_homographies << " valid homographies from " << pair_index
-              << " pairs; RANSAC " << total_ransac_ms << " ms total\n";
-    return rankings;
+              << " pairs, mean verify " << total_verify_ms / groups.size()
+              << " ms per query\n";
+    return verified;
 }
 
 }  // namespace

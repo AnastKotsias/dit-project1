@@ -37,6 +37,8 @@ struct CandidateVerification {
     std::size_t match_count = 0;
     // invalid when RANSAC fails
     HomographyResult homography;
+    // RANSAC time of this pair, set by verify run
+    double ransac_ms = 0.0;
 };
 
 // match_sift(Q, I, rho), then estimate_ransac on the accepted matches
