@@ -1,14 +1,22 @@
 #include "app/run.hpp"
 
+#include "app/python_process.hpp"
 #include "data/prepared_cache.hpp"
 #include "evaluation/run_output.hpp"
+#include "geometry/geometric_verification.hpp"
 #include "search/search.hpp"
 
+#include <charconv>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -28,6 +36,7 @@ std::vector<std::vector<double>> rows_of(const Matrix<float>& vectors,
     return rows;
 }
 
+using CandidateGroups = std::vector<std::vector<SearchCandidate>>;
 // any of the five search methods
 using SearchIndex =
     std::variant<ExactSearch, LSHSearch, HypercubeSearch, IVFFlatSearch, IVFPQSearch>;
@@ -68,20 +77,244 @@ std::vector<CandidateSearchResult> search_queries(const SearchIndex& index,
     return results;
 }
 
+// Builds the five candidate groups for each query
+CandidateGroups fixed_candidates(const RunImages& images,
+                                 const std::vector<CatalogImage>& catalog) {
+    if(images.database.size() != images.queries.size() * 5)
+        throw std::runtime_error("fixed mode must select exactly five targets per query");
+
+    CandidateGroups groups(images.queries.size());
+    for(std::size_t q = 0; q < images.queries.size(); ++q) {
+        auto& candidates = groups[q];
+        candidates.reserve(5);
+        for(std::size_t j = 0; j < 5; ++j) {
+            const std::size_t target = images.database[q * 5 + j];
+            candidates.push_back({target, j, catalog[target].id});
+        }
+    }
+    return groups;
+}
+
+// Converts the search results into the five candidate groups for each query
+CandidateGroups retrieval_candidates(const std::vector<CandidateSearchResult>& results,
+                                     const RunImages& images,
+                                     const std::vector<CatalogImage>& catalog) {
+    if(results.size() != images.queries.size())
+        throw std::runtime_error("search returned a different number of query results");
+
+    CandidateGroups groups(results.size());
+    for(std::size_t q = 0; q < results.size(); ++q) {
+        auto& candidates = groups[q];
+        candidates.reserve(results[q].candidates.size());
+        for(const auto& result : results[q].candidates) {
+            if(result.database_index >= images.database.size())
+                throw std::runtime_error("search returned an invalid database index");
+            const std::size_t target = images.database[result.database_index];
+            candidates.push_back({target, result.original_rank, catalog[target].id});
+        }
+    }
+    return groups;
+}
+
+// Flattens the candidate groups into a single list of pairs
+std::vector<ImagePair> image_pairs(const CandidateGroups& groups,
+                                   const RunImages& images) {
+    std::vector<ImagePair> pairs;
+    for(std::size_t q = 0; q < groups.size(); ++q) {
+        for(const auto& candidate : groups[q])
+            pairs.push_back({images.queries[q], candidate.database_index,
+                             candidate.original_rank + 1});
+    }
+    return pairs;
+}
+
+// Loads the RootSIFT descriptors of each pair and matches them with the classic ratio test
+std::vector<PairMatches> match_classic(
+    const std::vector<ImagePair>& pairs,
+    const std::function<const StoredFeatures&(std::size_t)>& load_features,
+    double rho) {
+    std::vector<PairMatches> matches;
+    matches.reserve(pairs.size());
+    for(const auto& pair : pairs) {
+        const auto& query = load_features(pair.query);
+        const auto& target = load_features(pair.target);
+        const auto start = std::chrono::steady_clock::now();
+        const auto indices = match_rootsift(query.descriptors, target.descriptors, rho);
+        const double elapsed_ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
+        matches.push_back({indices, elapsed_ms});
+    }
+    return matches;
+}
+
+// Parses a numeric TSV field and rejects invalid text or trailing characters
+template<typename Number>
+Number parse_number(const std::string& field, const std::string& path,
+                    std::size_t line_number) {
+    Number value{};
+    const auto [end, error] = std::from_chars(field.data(), field.data() + field.size(), value);
+    if(error != std::errc{} || end != field.data() + field.size())
+        throw std::runtime_error(path + " has an invalid value on line " +
+                                 std::to_string(line_number));
+    return value;
+}
+
+// parses LightGlue’s time field
+double parse_match_time(const std::string& field, const std::string& path,
+                        std::size_t line_number) {
+    std::size_t consumed = 0;
+    double value = 0.0;
+    try {
+        value = std::stod(field, &consumed);
+    } catch(const std::exception&) {
+        throw std::runtime_error(path + " has an invalid time on line " +
+                                 std::to_string(line_number));
+    }
+    if(consumed != field.size() || !std::isfinite(value) || value < 0.0)
+        throw std::runtime_error(path + " has an invalid time on line " +
+                                 std::to_string(line_number));
+    return value;
+}
+    
+// Splits a TSV line into its fields
+std::vector<std::string> tab_fields(const std::string& line) {
+    std::vector<std::string> fields;
+    std::size_t start = 0;
+    while(true) {
+        const std::size_t tab = line.find('\t', start);
+        fields.push_back(line.substr(start, tab == std::string::npos
+                                                ? std::string::npos
+                                                : tab - start));
+        if(tab == std::string::npos)
+            break;
+        start = tab + 1;
+    }
+    return fields;
+}
+
+// Reads the LightGlue output and returns the matches for each pair
+std::vector<PairMatches> read_lightglue_matches(
+    const std::filesystem::path& path, const std::vector<ImagePair>& pairs,
+    const std::vector<CatalogImage>& catalog,
+    const std::function<const StoredFeatures&(std::size_t)>& load_features) {
+    std::ifstream input(path);
+    if(!input)
+        throw std::runtime_error("could not open LightGlue output " + path.string());
+
+    std::vector<PairMatches> matches;
+    matches.reserve(pairs.size());
+    std::string line;
+    for(std::size_t i = 0; i < pairs.size(); ++i) {
+        const std::size_t line_number = i + 1;
+        if(!std::getline(input, line))
+            throw std::runtime_error("LightGlue output is missing line " +
+                                     std::to_string(line_number));
+        const auto fields = tab_fields(line);
+        if(fields.size() < 4 || fields[0] != catalog[pairs[i].query].id ||
+           fields[1] != catalog[pairs[i].target].id)
+            throw std::runtime_error("LightGlue output has the wrong pair on line " +
+                                     std::to_string(line_number));
+        const auto count = parse_number<std::size_t>(fields[2], path.string(), line_number);
+        if(count > (fields.size() - 4) / 2 || fields.size() != 4 + count * 2)
+            throw std::runtime_error("LightGlue output has an invalid match count on line " +
+                                     std::to_string(line_number));
+
+        PairMatches pair_matches;
+        pair_matches.match_ms = parse_match_time(fields[3], path.string(), line_number);
+        pair_matches.matches.reserve(count);
+        const auto& query = load_features(pairs[i].query);
+        const auto& target = load_features(pairs[i].target);
+        for(std::size_t m = 0; m < count; ++m) {
+            const std::size_t query_index =
+                parse_number<std::size_t>(fields[4 + m * 2], path.string(), line_number);
+            const std::size_t target_index =
+                parse_number<std::size_t>(fields[5 + m * 2], path.string(), line_number);
+            if(query_index >= query.points.size() || target_index >= target.points.size())
+                throw std::runtime_error("LightGlue output has an out-of-range point index on line " +
+                                         std::to_string(line_number));
+            pair_matches.matches.push_back({query_index, target_index});
+        }
+        matches.push_back(std::move(pair_matches));
+    }
+    if(std::getline(input, line))
+        throw std::runtime_error("LightGlue output contains extra records");
+    return matches;
+}
+
+// Pairs each matcher result with its candidate, converts point indices to image coordinates and runs RANSAC
+std::vector<std::vector<CandidateVerification>> verify_matches(
+    const CandidateGroups& groups, const std::vector<PairMatches>& matches,
+    const RunImages& images,
+    const std::function<const StoredFeatures&(std::size_t)>& load_features,
+    const RansacConfig& config, bool rerank) {
+    std::size_t pair_index = 0;
+    std::size_t valid_homographies = 0;
+    double total_ransac_ms = 0.0;
+    std::vector<std::vector<CandidateVerification>> rankings(groups.size());
+    for(std::size_t q = 0; q < groups.size(); ++q) {
+        auto& ranking = rankings[q];
+        ranking.reserve(groups[q].size());
+        const auto& query = load_features(images.queries[q]);
+        for(const auto& candidate : groups[q]) {
+            if(pair_index >= matches.size())
+                throw std::runtime_error("matcher output ended before all pairs were verified");
+            const auto& target = load_features(candidate.database_index);
+            const auto& pair_matches = matches[pair_index];
+            std::vector<DescriptorMatch> correspondences;
+            correspondences.reserve(pair_matches.matches.size());
+            for(const auto& match : pair_matches.matches) {
+                if(match.query >= query.points.size() || match.target >= target.points.size())
+                    throw std::runtime_error("matcher returned an out-of-range point index");
+                correspondences.push_back({query.points[match.query], target.points[match.target],
+                                           0.0, match.query, match.target});
+            }
+
+            const auto start = std::chrono::steady_clock::now();
+            const auto homography = estimate_homography_ransac(correspondences, config);
+            const double ransac_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+            total_ransac_ms += ransac_ms;
+
+            CandidateVerification verification;
+            verification.candidate = candidate;
+            verification.match_count = pair_matches.matches.size();
+            verification.homography = homography;
+            valid_homographies += homography.valid ? 1 : 0;
+            ranking.push_back(std::move(verification));
+            ++pair_index;
+        }
+        if(rerank)
+            ranking = rerank_candidates(std::move(ranking));
+    }
+    if(pair_index != matches.size())
+        throw std::runtime_error("matcher output contains unmatched pair records");
+    std::cout << valid_homographies << " valid homographies from " << pair_index
+              << " pairs; RANSAC " << total_ransac_ms << " ms total\n";
+    return rankings;
+}
+
 }  // namespace
 
 void run_verification(const RunArgs& args) {
     const std::filesystem::path cache(args.cache_dir);
     const auto catalog = read_catalog(cache);
+
     // fixed mode has no distractors
-    const RunImages images = select_run_images(catalog, args.split_file, args.set_type,
-                                               static_cast<std::size_t>(args.distractors));
+    std::size_t distractor_count = 0;
+    if(args.mode == "retrieval")
+        distractor_count = static_cast<std::size_t>(args.distractors);
+    const RunImages images = select_run_images(catalog, args.split_file, args.set_type, distractor_count);
     std::cout << args.set_type << ": " << images.queries.size() << " queries\n";
     // one directory per experiment, created if missing
     const std::filesystem::path out(args.out_dir);
     std::filesystem::create_directories(out);
 
-    if(args.mode == "retrieval") {
+    CandidateGroups groups;
+    double search_ms = 0.0;
+    std::size_t below_c = 0;
+    if(args.mode == "fixed") {
+        groups = fixed_candidates(images, catalog);
+    } else {
         // one row per catalog image, V values for bovw, 384 for dino
         const Matrix<float> vectors =
             read_vector_rows(cache / (args.representation + ".f32"), catalog.size());
@@ -124,22 +357,47 @@ void run_verification(const RunArgs& args) {
         const auto queries = rows_of(vectors, images.queries);
         const auto results = search_queries(index, queries, query_ids, args.candidate_count);
 
-        // candidates in their initial order, ranks from 1
-        std::vector<ImagePair> pairs;
-        double search_ms = 0.0;
-        std::size_t below_c = 0;
-        for(std::size_t q = 0; q < results.size(); ++q) {
-            for(const auto& candidate : results[q].candidates)
-                pairs.push_back({images.queries[q], images.database[candidate.database_index],
-                                 candidate.original_rank + 1});
-            search_ms += results[q].query_time_ms;
-            below_c += results[q].candidates.size() < args.candidate_count ? 1 : 0;
+        for(const auto& result : results) {
+            search_ms += result.query_time_ms;
+            below_c += result.candidates.size() < args.candidate_count ? 1 : 0;
         }
-        write_pairs(out / "pairs.tsv", pairs, catalog);
-        std::cout << pairs.size() << " pairs, mean search " << search_ms / results.size()
-                  << " ms, " << below_c << " queries with fewer than " << args.candidate_count
+
+        groups = retrieval_candidates(results, images, catalog);
+    }
+
+    const auto pairs = image_pairs(groups, images);
+    write_pairs(out / "pairs.tsv", pairs, catalog);
+
+    if(args.mode == "retrieval" && !images.queries.empty()) {
+        std::cout << pairs.size() << " pairs, mean search "
+                  << search_ms / images.queries.size() << " ms, "
+                  << below_c << " queries with fewer than " << args.candidate_count
                   << " candidates\n";
     }
+
+    LocalFeatureFile local_file(cache / "local.f32");
+    std::unordered_map<std::size_t, StoredFeatures> feature_cache;
+    const auto load_features = [&](std::size_t index) -> const StoredFeatures& {
+        const auto found = feature_cache.find(index);
+        if(found != feature_cache.end())
+            return found->second;
+        return feature_cache.emplace(index, local_file.read(catalog.at(index))).first->second;
+    };
+
+    const auto classic_matches = match_classic(pairs, load_features, args.rho);
+    write_matches(out / "classic.tsv", pairs, classic_matches, catalog);
+    const std::filesystem::path lightglue_path = out / "lg.tsv";
+    run_python({"python3", kNeuralScript, "lightglue", "--cache", args.cache_dir,
+                "--device", args.device, "--pairs", (out / "pairs.tsv").string(),
+                "--out", lightglue_path.string()});
+    const auto lightglue_matches =
+        read_lightglue_matches(lightglue_path, pairs, catalog, load_features);
+
+    verify_matches(groups, classic_matches, images, load_features, args.ransac,
+                   args.mode == "retrieval");
+    verify_matches(groups, lightglue_matches, images, load_features, args.ransac,
+                   args.mode == "retrieval");
+    std::cout << pairs.size() << " pairs matched and geometrically verified\n";
 }
 
 }  // namespace image_search

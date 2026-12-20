@@ -2,6 +2,7 @@
 #define RUN_OUTPUT_HPP
 
 #include "data/prepared_cache.hpp"
+#include "geometry/descriptor_matching.hpp"
 
 #include <cstddef>
 #include <filesystem>
@@ -17,10 +18,21 @@ struct ImagePair {
     std::size_t rank = 0;
 };
 
+struct PairMatches {
+    std::vector<IndexMatch> matches;
+    double match_ms = 0.0;
+};
+
 // pairs.tsv: "query_id target_id rank" per pair, in the given order
 // throws if the file cannot be written
 void write_pairs(const std::filesystem::path& path, const std::vector<ImagePair>& pairs,
                  const std::vector<CatalogImage>& catalog);
+
+// matcher TSV: ids, count, time, then query and target point indices
+// throws if the pair and match counts differ or the file cannot be written
+void write_matches(const std::filesystem::path& path, const std::vector<ImagePair>& pairs,
+                   const std::vector<PairMatches>& matches,
+                   const std::vector<CatalogImage>& catalog);
 
 }  // namespace image_search
 
