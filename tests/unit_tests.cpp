@@ -1379,6 +1379,24 @@ void testCornerError() {
           "corner error accepted a corner projected to infinity");
 }
 
+// Test gt_matches: strict error below tau under H_GT, unprojectable points skipped
+void testGroundTruthMatchCount() {
+    // H_GT: x + 10
+    const image_search::Matrix3 translation = {1, 0, 10, 0, 1, 0, 0, 0, 1};
+    const auto match = [](double x, double candidate_x) {
+        return image_search::DescriptorMatch{{x, 5.0}, {candidate_x, 5.0}, 0.0, 0, 0};
+    };
+    // errors 0, 2.9, 3 and 20 px
+    const std::vector<image_search::DescriptorMatch> matches = {
+        match(1.0, 11.0), match(2.0, 14.9), match(3.0, 16.0), match(4.0, 34.0)};
+    check(image_search::ground_truth_match_count(translation, matches, 3.0) == 2,
+          "ground-truth matches are not the errors below tau");
+    // c = x is zero at x = 0
+    const image_search::Matrix3 at_infinity = {1, 0, 0, 0, 1, 0, 1, 0, 0};
+    check(image_search::ground_truth_match_count(at_infinity, {match(0.0, 0.0)}, 3.0) == 0,
+          "a point projected to infinity was counted");
+}
+
 // Test the corner error and failure cases of the 5 relevant pairs of a query
 void testRelevantPairEvaluation() {
     // <hp>/v_test/H_1_j, only for the pairs with a valid estimate
@@ -1667,6 +1685,7 @@ int main() {
         testQueryResultsOutput();
         testGroundTruthHomography();
         testCornerError();
+        testGroundTruthMatchCount();
         testRelevantPairEvaluation();
         testQueryEvaluation();
         testHomographyAccuracy();

@@ -67,6 +67,22 @@ std::optional<double> corner_error(const Matrix3& estimated,
     return total / 4.0;
 }
 
+std::size_t ground_truth_match_count(const Matrix3& ground_truth,
+                                     const std::vector<DescriptorMatch>& matches, double tau) {
+    std::size_t count = 0;
+    for(const auto& match : matches) {
+        // pi(H_GT p), the true position of p in Ij
+        const auto expected = project_point(ground_truth, match.query_point);
+        if(!expected.has_value())
+            continue;
+        const double dx = (*expected)[0] - match.candidate_point[0];
+        const double dy = (*expected)[1] - match.candidate_point[1];
+        // the same strict test as the RANSAC inliers
+        count += std::sqrt(dx * dx + dy * dy) < tau ? 1 : 0;
+    }
+    return count;
+}
+
 std::array<PairEvaluation, 5> evaluate_relevant_pairs(
     const std::vector<CandidateVerification>& ranking,
     const std::string& hp_dir, const std::string& sequence,

@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <vector>
 
 namespace image_search {
@@ -40,6 +41,26 @@ struct QueryRetrieval {
     double search_ms = 0.0;
     // ann_overlap_C, 1 for the exact method
     double ann_overlap = 1.0;
+};
+
+// a fixed pair succeeds with corner_px < 5
+constexpr double kSuccessCornerPx = 5.0;
+
+// one fixed pair (I1, Ij), checked against the known H_1_j
+struct FixedPairResult {
+    // catalog indices of I1 and Ij
+    std::size_t query = 0;
+    std::size_t target = 0;
+    std::size_t matches = 0;
+    // matches with error < tau under H_GT
+    std::size_t gt_matches = 0;
+    // final inliers, 0 without a valid H
+    std::size_t inliers = 0;
+    bool valid = false;
+    // E_corner, NA without a valid H or a finite projection
+    std::optional<double> corner_px;
+    double match_ms = 0.0;
+    double ransac_ms = 0.0;
 };
 
 // ann_overlap_C = |approximate ∩ exact| / |exact|, the same images compared

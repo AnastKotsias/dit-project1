@@ -37,6 +37,11 @@ std::optional<double> corner_error(const Matrix3& estimated,
                                    const Matrix3& ground_truth,
                                    std::size_t width, std::size_t height);
 
+// gt_matches: matches with ||pi(H_GT p) - p'||_2 < tau, in Ij pixels
+// a query point H_GT cannot project does not count
+std::size_t ground_truth_match_count(const Matrix3& ground_truth,
+                                     const std::vector<DescriptorMatch>& matches, double tau);
+
 // accuracy of one relevant pair (Q = I1, Ij)
 struct PairEvaluation {
     // j, 2 <= j <= 6

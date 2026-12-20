@@ -2,6 +2,7 @@
 
 #include "app/python_process.hpp"
 #include "data/prepared_cache.hpp"
+#include "evaluation/geometric_evaluation.hpp"
 #include "evaluation/run_output.hpp"
 #include "geometry/geometric_verification.hpp"
 #include "search/search.hpp"
@@ -241,6 +242,21 @@ std::vector<PairMatches> read_lightglue_matches(
     return matches;
 }
 
+// point indices of a pair -> pixel coordinates of both images
+std::vector<DescriptorMatch> correspondences_of(const PairMatches& pair_matches,
+                                                const StoredFeatures& query,
+                                                const StoredFeatures& target) {
+    std::vector<DescriptorMatch> correspondences;
+    correspondences.reserve(pair_matches.matches.size());
+    for(const auto& match : pair_matches.matches) {
+        if(match.query >= query.points.size() || match.target >= target.points.size())
+            throw std::runtime_error("matcher returned an out-of-range point index");
+        correspondences.push_back({query.points[match.query], target.points[match.target],
+                                   0.0, match.query, match.target});
+    }
+    return correspondences;
+}
+
 // RANSAC on the matches of every pair, then the final order of each query
 // verify_ms: RANSAC and sort only, features already read
 std::vector<QueryVerification> verify_matches(
@@ -261,14 +277,7 @@ std::vector<QueryVerification> verify_matches(
                 throw std::runtime_error("matcher output ended before all pairs were verified");
             const auto& target = load_features(candidate.database_index);
             const auto& pair_matches = matches[pair_index];
-            std::vector<DescriptorMatch> correspondences;
-            correspondences.reserve(pair_matches.matches.size());
-            for(const auto& match : pair_matches.matches) {
-                if(match.query >= query.points.size() || match.target >= target.points.size())
-                    throw std::runtime_error("matcher returned an out-of-range point index");
-                correspondences.push_back({query.points[match.query], target.points[match.target],
-                                           0.0, match.query, match.target});
-            }
+            const auto correspondences = correspondences_of(pair_matches, query, target);
 
             CandidateVerification verification;
             verification.candidate = candidate;
@@ -298,6 +307,53 @@ std::vector<QueryVerification> verify_matches(
               << " pairs, mean verify " << total_verify_ms / groups.size()
               << " ms per query\n";
     return verified;
+}
+
+// every fixed pair against H_1_j, the file next to the image Ij
+// pairs, matches and rankings all in pairs.tsv order
+std::vector<FixedPairResult> evaluate_fixed_pairs(
+    const std::vector<ImagePair>& pairs, const std::vector<PairMatches>& matches,
+    const std::vector<QueryVerification>& verified, const std::vector<CatalogImage>& catalog,
+    const std::function<const StoredFeatures&(std::size_t)>& load_features, double tau) {
+    std::vector<FixedPairResult> results;
+    results.reserve(pairs.size());
+    std::size_t pair_index = 0;
+    for(const auto& query : verified) {
+        for(const auto& verification : query.ranking) {
+            const auto& pair = pairs[pair_index];
+            const auto& pair_matches = matches[pair_index];
+            // rank = j - 1 for the target Ij
+            const auto ground_truth = load_ground_truth_homography(
+                catalog[pair.target].path.parent_path() /
+                ("H_1_" + std::to_string(pair.rank + 1)));
+            const auto correspondences = correspondences_of(
+                pair_matches, load_features(pair.query), load_features(pair.target));
+
+            FixedPairResult result;
+            result.query = pair.query;
+            result.target = pair.target;
+            result.matches = verification.match_count;
+            result.gt_matches = ground_truth_match_count(ground_truth, correspondences, tau);
+            result.valid = verification.homography.valid;
+            result.inliers = final_inlier_count(verification);
+            // corners of I1 under both homographies
+            if(result.valid)
+                result.corner_px = corner_error(verification.homography.matrix, ground_truth,
+                                                catalog[pair.query].width,
+                                                catalog[pair.query].height);
+            result.match_ms = pair_matches.match_ms;
+            result.ransac_ms = verification.ransac_ms;
+            results.push_back(result);
+            ++pair_index;
+        }
+    }
+
+    std::size_t successes = 0;
+    for(const auto& result : results)
+        successes += result.corner_px && *result.corner_px < kSuccessCornerPx ? 1 : 0;
+    std::cout << successes << " of " << results.size() << " pairs with corner error below "
+              << kSuccessCornerPx << " px\n";
+    return results;
 }
 
 }  // namespace
@@ -428,6 +484,13 @@ void run_verification(const RunArgs& args) {
                                 catalog);
         write_query_results(out / "queries.tsv", images.queries, retrievals, classic_verified,
                             lightglue_verified, catalog);
+    } else {
+        std::cout << "classic: ";
+        evaluate_fixed_pairs(pairs, classic_matches, classic_verified, catalog, load_features,
+                             args.ransac.tau);
+        std::cout << "lg: ";
+        evaluate_fixed_pairs(pairs, lightglue_matches, lightglue_verified, catalog,
+                             load_features, args.ransac.tau);
     }
     std::cout << pairs.size() << " pairs matched and geometrically verified\n";
 }
