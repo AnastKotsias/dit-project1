@@ -10,10 +10,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
-#include <iomanip>
 #include <iostream>
-#include <locale>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -255,15 +252,6 @@ std::vector<FixedPairResult> evaluate_fixed_pairs(
     return results;
 }
 
-// a number or text in its default stream form, e.g. 0.8
-template<typename Value>
-void add_entry(RunRecord& record, const std::string& key, const Value& value) {
-    std::ostringstream text;
-    text.imbue(std::locale::classic());
-    text << value;
-    record.emplace_back(key, text.str());
-}
-
 // the settings of the run, keys as the options without the dash
 // distractors: the ones actually used, at most D
 RunRecord run_settings(const RunArgs& args, std::size_t distractor_count) {
@@ -336,29 +324,21 @@ struct StageTimes {
     double total = 0.0;
 };
 
-// seconds with 6 decimals, like the ms of the other files
-void add_seconds(RunRecord& record, const std::string& key, double seconds) {
-    std::ostringstream text;
-    text.imbue(std::locale::classic());
-    text << std::fixed << std::setprecision(6) << seconds;
-    record.emplace_back(key, text.str());
-}
-
 // the stage times after the settings, retrieval stages only in retrieval
 void add_stage_times(RunRecord& record, const StageTimes& times, bool retrieval) {
-    add_seconds(record, "read_s", times.read);
+    add_time(record, "read_s", times.read);
     if(retrieval) {
-        add_seconds(record, "index_build_s", times.index_build);
-        add_seconds(record, "search_s", times.search);
-        add_seconds(record, "exact_search_s", times.exact_search);
+        add_time(record, "index_build_s", times.index_build);
+        add_time(record, "search_s", times.search);
+        add_time(record, "exact_search_s", times.exact_search);
     }
-    add_seconds(record, "classic_match_s", times.classic_match);
-    add_seconds(record, "lightglue_s", times.lightglue);
-    add_seconds(record, "verify_s", times.verify);
+    add_time(record, "classic_match_s", times.classic_match);
+    add_time(record, "lightglue_s", times.lightglue);
+    add_time(record, "verify_s", times.verify);
     if(!retrieval)
-        add_seconds(record, "evaluation_s", times.evaluation);
-    add_seconds(record, "write_s", times.write);
-    add_seconds(record, "total_s", times.total);
+        add_time(record, "evaluation_s", times.evaluation);
+    add_time(record, "write_s", times.write);
+    add_time(record, "total_s", times.total);
 }
 
 }  // namespace

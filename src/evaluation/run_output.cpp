@@ -309,6 +309,13 @@ void write_query_results(const std::filesystem::path& path,
     check_write(output, path);
 }
 
+void add_time(RunRecord& record, const std::string& key, double time) {
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << std::fixed << std::setprecision(6) << time;
+    record.emplace_back(key, text.str());
+}
+
 void write_run_record(const std::filesystem::path& path, const RunRecord& record) {
     auto output = open_output(path);
     for(const auto& [key, value] : record)

@@ -8,7 +8,9 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <locale>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -65,8 +67,20 @@ struct FixedPairResult {
     double ransac_ms = 0.0;
 };
 
-// "key value" entries of run.tsv, in writing order
+// "key value" entries of run.tsv or prepare.tsv, in writing order
 using RunRecord = std::vector<std::pair<std::string, std::string>>;
+
+// a number or text in its default stream form, e.g. 0.8
+template<typename Value>
+void add_entry(RunRecord& record, const std::string& key, const Value& value) {
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << value;
+    record.emplace_back(key, text.str());
+}
+
+// a time with 6 decimals, in s or ms as its key says
+void add_time(RunRecord& record, const std::string& key, double time);
 
 // ann_overlap_C = |approximate ∩ exact| / |exact|, the same images compared
 // exact: TopC of the exhaustive search on the same database, never empty
@@ -129,7 +143,7 @@ void write_query_results(const std::filesystem::path& path,
                          const std::vector<QueryVerification>& lightglue,
                          const std::vector<CatalogImage>& catalog);
 
-// run.tsv: one "key value" line per entry, in the given order
+// run.tsv or prepare.tsv: one "key value" line per entry, in the given order
 // throws if the file cannot be written
 void write_run_record(const std::filesystem::path& path, const RunRecord& record);
 

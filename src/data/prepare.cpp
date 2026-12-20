@@ -3,11 +3,13 @@
 #include "app/python_process.hpp"
 #include "data/dataset.hpp"
 #include "data/pipeline.hpp"
+#include "evaluation/run_output.hpp"
 #include "geometry/local_features.hpp"
 #include "bovw/vocabulary.hpp"
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -141,11 +143,57 @@ void write_image(CacheWriter& writer, const CatalogEntry& entry, const CachedIma
     writer.start += count;
 }
 
+using Clock = std::chrono::steady_clock;
+
+double seconds_since(Clock::time_point start) {
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+// wall time of every stage in seconds
+struct PrepareTimes {
+    // read, SIFT and RootSIFT of every image, in parallel
+    double extraction = 0.0;
+    // k-means on the training RootSIFT
+    double vocabulary = 0.0;
+    // BoVW rows of every image, in parallel
+    double encoding = 0.0;
+    double write = 0.0;
+    // python process: model load, image reads, DINO, dino.f32
+    double dino = 0.0;
+    double total = 0.0;
+};
+
+// a new query, one image at a time, the mean ms per image
+struct QueryCost {
+    // read, SIFT and RootSIFT
+    double features_ms = 0.0;
+    double bovw_ms = 0.0;
+};
+
+// validation and test queries I1 extracted again, serially
+QueryCost new_query_cost(const std::vector<CatalogEntry>& queries, int max_points,
+                         const DescriptorMatrix& vocabulary) {
+    QueryCost cost;
+    for(const auto& query : queries) {
+        auto start = Clock::now();
+        const CachedImage image = extract_cached_image(query.path, max_points);
+        cost.features_ms += 1000.0 * seconds_since(start);
+        start = Clock::now();
+        encode_bovw(image.root, vocabulary);
+        cost.bovw_ms += 1000.0 * seconds_since(start);
+    }
+    cost.features_ms /= static_cast<double>(queries.size());
+    cost.bovw_ms /= static_cast<double>(queries.size());
+    return cost;
+}
+
 }  // namespace
 
 // Prepare the cache for verification including RootSIFT vocabulary and DINO features
 void prepare_verification_cache(const PrepareArgs& args) {
     namespace fs = std::filesystem;
+    const auto prepare_start = Clock::now();
+    PrepareTimes times;
     // checked before the long extraction
     if(!fs::exists(kNeuralScript))
         throw std::runtime_error(std::string(kNeuralScript) + " not found in the current directory");
@@ -176,40 +224,58 @@ void prepare_verification_cache(const PrepareArgs& args) {
 
     // training images: written now, RootSIFT kept for the vocabulary
     std::vector<CachedImage> training(training_count);
+    auto stage_start = Clock::now();
     parallel_for_images(0, training_count, [&](std::size_t i) {
         training[i] = extract_cached_image(catalog[i].path, args.max_points);
     });
+    times.extraction += seconds_since(stage_start);
     std::vector<DescriptorMatrix> training_descriptors(training_count);
+    stage_start = Clock::now();
     for(std::size_t i = 0; i < training_count; ++i) {
         require_readable(catalog[i], training[i]);
         write_image(writer, catalog[i], training[i]);
         training_descriptors[i] = std::move(training[i].root);
     }
+    times.write += seconds_since(stage_start);
     training.clear();
 
     std::cout << "training the RootSIFT vocabulary on " << training_count << " images\n";
+    stage_start = Clock::now();
     const DescriptorMatrix vocabulary =
         compute_visual_vocabulary(training_descriptors, args.vocab_size, args.seed);
+    times.vocabulary = seconds_since(stage_start);
     write_floats(vocab_file, vocabulary.data);
 
     // bovw.f32 starts with the training rows
     std::vector<std::vector<float>> training_bovw(training_count);
+    stage_start = Clock::now();
     parallel_for_images(0, training_count, [&](std::size_t i) {
         training_bovw[i] = encode_bovw(training_descriptors[i], vocabulary);
     });
+    times.encoding += seconds_since(stage_start);
+    stage_start = Clock::now();
     for(const auto& row : training_bovw)
         write_floats(writer.bovw, row);
+    times.write += seconds_since(stage_start);
 
     // validation, test and distractors in batches, to bound the memory
     std::size_t distractor_count = 0;
     for(std::size_t begin = training_count; begin < catalog.size(); begin += kPrepareBatchSize) {
         const std::size_t end = std::min(begin + kPrepareBatchSize, catalog.size());
         std::vector<CachedImage> batch(end - begin);
+        // two loops, so extraction and encoding are timed apart
+        stage_start = Clock::now();
+        parallel_for_images(begin, end, [&](std::size_t i) {
+            batch[i - begin] = extract_cached_image(catalog[i].path, args.max_points);
+        });
+        times.extraction += seconds_since(stage_start);
+        stage_start = Clock::now();
         parallel_for_images(begin, end, [&](std::size_t i) {
             CachedImage& image = batch[i - begin];
-            image = extract_cached_image(catalog[i].path, args.max_points);
             image.bovw = encode_bovw(image.root, vocabulary);
         });
+        times.encoding += seconds_since(stage_start);
+        stage_start = Clock::now();
         for(std::size_t i = begin; i < end; ++i) {
             const CachedImage& image = batch[i - begin];
             // distractors without points are excluded
@@ -223,22 +289,65 @@ void prepare_verification_cache(const PrepareArgs& args) {
             write_image(writer, catalog[i], image);
             write_floats(writer.bovw, image.bovw);
         }
+        times.write += seconds_since(stage_start);
     }
 
     // flushed before python reads images.tsv
+    stage_start = Clock::now();
     writer.images.close();
     writer.local.close();
     writer.bovw.close();
     vocab_file.close();
+    times.write += seconds_since(stage_start);
     if(!writer.images || !writer.local || !writer.bovw || !vocab_file)
         throw std::runtime_error("could not write the cache files in " + args.cache_dir);
     std::cout << "wrote images.tsv, local.f32, vocab.f32 and bovw.f32 for "
               << hpatches_count + distractor_count << " images, " << distractor_count << " of "
               << dataset.distractor_pool.size() << " MIRFlickr images have SIFT points\n";
 
+    // validation and test queries, timed one at a time
+    std::vector<CatalogEntry> queries;
+    for(std::size_t i = training_count; i < hpatches_count; ++i)
+        if(catalog[i].path.stem() == "1")
+            queries.push_back(catalog[i]);
+    const QueryCost query_cost = new_query_cost(queries, args.max_points, vocabulary);
+
     // dino.f32, one CLS row per images.tsv line
+    stage_start = Clock::now();
     run_python({"python3", kNeuralScript, "dino", "--cache", args.cache_dir,
                 "--device", args.device, "--batch-size", std::to_string(args.batch_size)});
+    times.dino = seconds_since(stage_start);
+    times.total = seconds_since(prepare_start);
+
+    const std::size_t image_count = hpatches_count + distractor_count;
+    RunRecord record;
+    add_entry(record, "hp", args.hp_path);
+    add_entry(record, "mir", args.mir_path);
+    add_entry(record, "split", args.split_file);
+    add_entry(record, "S", args.max_points);
+    add_entry(record, "vocab", args.vocab_size);
+    add_entry(record, "seed", args.seed);
+    add_entry(record, "device", args.device);
+    add_entry(record, "batch_size", args.batch_size);
+#ifdef _OPENMP
+    add_entry(record, "threads", preprocessing_threads());
+#endif
+    add_entry(record, "images", image_count);
+    add_entry(record, "distractors", distractor_count);
+    add_entry(record, "points", writer.start);
+    add_time(record, "extraction_s", times.extraction);
+    add_time(record, "vocabulary_s", times.vocabulary);
+    add_time(record, "encoding_s", times.encoding);
+    add_time(record, "write_s", times.write);
+    add_time(record, "dino_s", times.dino);
+    add_time(record, "total_s", times.total);
+    // per image: serial SIFT, BoVW, DINO from its batched run
+    add_entry(record, "query_images", queries.size());
+    add_time(record, "query_features_ms", query_cost.features_ms);
+    add_time(record, "query_bovw_ms", query_cost.bovw_ms);
+    add_time(record, "query_dino_ms", 1000.0 * times.dino / static_cast<double>(image_count));
+    // last, so prepare.tsv marks a finished prepare
+    write_run_record(cache / "prepare.tsv", record);
 }
 
 }  // namespace image_search
