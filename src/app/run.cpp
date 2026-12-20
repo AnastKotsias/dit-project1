@@ -10,6 +10,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <locale>
 #include <sstream>
@@ -308,13 +309,68 @@ RunRecord run_settings(const RunArgs& args, std::size_t distractor_count) {
     return record;
 }
 
+using Clock = std::chrono::steady_clock;
+
+double seconds_since(Clock::time_point start) {
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+// wall time of every stage in seconds
+struct StageTimes {
+    // catalog, vectors, local.f32 rows, classic.tsv and lg.tsv
+    double read = 0.0;
+    // retrieval only, exact_search 0 for -exact
+    double index_build = 0.0;
+    double search = 0.0;
+    double exact_search = 0.0;
+    // sum of the classic matcher times
+    double classic_match = 0.0;
+    // python process: model load, warm-up, matching, lg.tsv
+    double lightglue = 0.0;
+    // RANSAC and final sort of both matchers
+    double verify = 0.0;
+    // fixed only: H_1_j, corner errors, gt matches
+    double evaluation = 0.0;
+    // every result file except run.tsv
+    double write = 0.0;
+    double total = 0.0;
+};
+
+// seconds with 6 decimals, like the ms of the other files
+void add_seconds(RunRecord& record, const std::string& key, double seconds) {
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << std::fixed << std::setprecision(6) << seconds;
+    record.emplace_back(key, text.str());
+}
+
+// the stage times after the settings, retrieval stages only in retrieval
+void add_stage_times(RunRecord& record, const StageTimes& times, bool retrieval) {
+    add_seconds(record, "read_s", times.read);
+    if(retrieval) {
+        add_seconds(record, "index_build_s", times.index_build);
+        add_seconds(record, "search_s", times.search);
+        add_seconds(record, "exact_search_s", times.exact_search);
+    }
+    add_seconds(record, "classic_match_s", times.classic_match);
+    add_seconds(record, "lightglue_s", times.lightglue);
+    add_seconds(record, "verify_s", times.verify);
+    if(!retrieval)
+        add_seconds(record, "evaluation_s", times.evaluation);
+    add_seconds(record, "write_s", times.write);
+    add_seconds(record, "total_s", times.total);
+}
+
 }  // namespace
 
 void run_verification(const RunArgs& args) {
+    const auto run_start = Clock::now();
+    StageTimes times;
     // checked before the search and the classic matching
     if(!std::filesystem::exists(kNeuralScript))
         throw std::runtime_error(std::string(kNeuralScript) + " not found in the current directory");
     const std::filesystem::path cache(args.cache_dir);
+    auto stage_start = Clock::now();
     const auto catalog = read_catalog(cache);
 
     // fixed mode has no distractors
@@ -322,6 +378,7 @@ void run_verification(const RunArgs& args) {
     if(args.mode == "retrieval")
         distractor_count = static_cast<std::size_t>(args.distractors);
     const RunImages images = select_run_images(catalog, args.split_file, args.set_type, distractor_count);
+    times.read += seconds_since(stage_start);
     std::cout << args.set_type << ": " << images.queries.size() << " queries\n";
     // one directory per experiment, created if missing
     const std::filesystem::path out(args.out_dir);
@@ -334,9 +391,11 @@ void run_verification(const RunArgs& args) {
     if(args.mode == "fixed") {
         groups = fixed_candidates(images, catalog);
     } else {
+        stage_start = Clock::now();
         // one row per catalog image, V values for bovw, 384 for dino
         const Matrix<float> vectors =
             read_vector_rows(cache / (args.representation + ".f32"), catalog.size());
+        times.read += seconds_since(stage_start);
         // equal subvectors need m | dimension
         if(args.method == "ivfpq" && vectors.cols % static_cast<std::size_t>(args.subvectors) != 0)
             throw std::invalid_argument("-m must divide the vector size " +
@@ -363,18 +422,19 @@ void run_verification(const RunArgs& args) {
             database_ids.push_back(catalog[index].id);
         const auto database = rows_of(vectors, images.database);
         const auto training = rows_of(vectors, images.training);
-        const auto start = std::chrono::steady_clock::now();
+        stage_start = Clock::now();
         const SearchIndex index = build_index(args, database, database_ids, training);
-        std::cout << args.method << " index built in "
-                  << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
-                  << " s\n";
+        times.index_build = seconds_since(stage_start);
+        std::cout << args.method << " index built in " << times.index_build << " s\n";
 
         std::vector<std::string> query_ids;
         query_ids.reserve(images.queries.size());
         for(const auto image : images.queries)
             query_ids.push_back(catalog[image].id);
         const auto queries = rows_of(vectors, images.queries);
+        stage_start = Clock::now();
         const auto results = search_queries(index, queries, query_ids, args.candidate_count);
+        times.search = seconds_since(stage_start);
 
         retrievals.resize(results.size());
         for(std::size_t q = 0; q < results.size(); ++q) {
@@ -383,19 +443,23 @@ void run_verification(const RunArgs& args) {
         }
 
         if(args.method != "exact") {
+            stage_start = Clock::now();
             // exact TopC of the same database, after the timed search
             const auto exact = search_queries(ExactSearch(database, database_ids), queries,
                                               query_ids, args.candidate_count);
             for(std::size_t q = 0; q < results.size(); ++q)
                 retrievals[q].ann_overlap =
                     ann_overlap(results[q].candidates, exact[q].candidates);
+            times.exact_search = seconds_since(stage_start);
         }
 
         groups = retrieval_candidates(results, images, catalog);
     }
 
     const auto pairs = image_pairs(groups, images);
+    stage_start = Clock::now();
     write_pairs(out / "pairs.tsv", pairs, catalog);
+    times.write += seconds_since(stage_start);
 
     if(args.mode == "retrieval" && !images.queries.empty()) {
         double search_ms = 0.0;
@@ -411,35 +475,57 @@ void run_verification(const RunArgs& args) {
 
     LocalFeatureFile local_file(cache / "local.f32");
     std::unordered_map<std::size_t, StoredFeatures> feature_cache;
+    // each image read once, its read time counted in times.read
     const auto load_features = [&](std::size_t index) -> const StoredFeatures& {
         const auto found = feature_cache.find(index);
         if(found != feature_cache.end())
             return found->second;
-        return feature_cache.emplace(index, local_file.read(catalog.at(index))).first->second;
+        const auto read_start = Clock::now();
+        const auto& features =
+            feature_cache.emplace(index, local_file.read(catalog.at(index))).first->second;
+        times.read += seconds_since(read_start);
+        return features;
     };
 
-    const auto classic_matches = match_classic(pairs, load_features, args.rho);
-    write_matches(out / "classic.tsv", pairs, classic_matches, catalog);
+    const std::filesystem::path classic_path = out / "classic.tsv";
+    const auto computed_matches = match_classic(pairs, load_features, args.rho);
+    for(const auto& pair_matches : computed_matches)
+        times.classic_match += pair_matches.match_ms / 1000.0;
+    stage_start = Clock::now();
+    write_matches(classic_path, pairs, computed_matches, catalog);
+    times.write += seconds_since(stage_start);
+
     const std::filesystem::path lightglue_path = out / "lg.tsv";
+    stage_start = Clock::now();
     run_python({"python3", kNeuralScript, "lightglue", "--cache", args.cache_dir,
                 "--device", args.device, "--pairs", (out / "pairs.tsv").string(),
                 "--out", lightglue_path.string()});
-    // one record per pair, every index within its image
+    times.lightglue = seconds_since(stage_start);
+
+    stage_start = Clock::now();
+    // both files back: one record per pair, every index within its image
+    const auto classic_matches = read_matches(classic_path, pairs, catalog);
     const auto lightglue_matches = read_matches(lightglue_path, pairs, catalog);
+    times.read += seconds_since(stage_start);
 
     const bool retrieval = args.mode == "retrieval";
+    stage_start = Clock::now();
     const auto classic_verified =
         verify_matches(groups, classic_matches, images, load_features, args.ransac, retrieval);
     const auto lightglue_verified =
         verify_matches(groups, lightglue_matches, images, load_features, args.ransac, retrieval);
+    times.verify = seconds_since(stage_start);
     if(retrieval) {
+        stage_start = Clock::now();
         write_retrieval_results(out / "results-classic.tsv", images.queries, classic_verified,
                                 catalog);
         write_retrieval_results(out / "results-lg.tsv", images.queries, lightglue_verified,
                                 catalog);
         write_query_results(out / "queries.tsv", images.queries, retrievals, classic_verified,
                             lightglue_verified, catalog);
+        times.write += seconds_since(stage_start);
     } else {
+        stage_start = Clock::now();
         std::cout << "classic: ";
         const auto classic_pairs = evaluate_fixed_pairs(pairs, classic_matches, classic_verified,
                                                         catalog, load_features, args.ransac.tau);
@@ -447,14 +533,21 @@ void run_verification(const RunArgs& args) {
         const auto lightglue_pairs =
             evaluate_fixed_pairs(pairs, lightglue_matches, lightglue_verified, catalog,
                                  load_features, args.ransac.tau);
+        times.evaluation = seconds_since(stage_start);
+        stage_start = Clock::now();
         write_fixed_results(out / "results-classic.tsv", classic_pairs, catalog);
         write_fixed_results(out / "results-lg.tsv", lightglue_pairs, catalog);
         write_fixed_summary(out / "summary-fixed.tsv", args.set_type, classic_pairs,
                             lightglue_pairs);
+        times.write += seconds_since(stage_start);
     }
+    times.total = seconds_since(run_start);
+    auto record = run_settings(args, images.distractor_count);
+    add_stage_times(record, times, retrieval);
     // last, so run.tsv marks a finished run
-    write_run_record(out / "run.tsv", run_settings(args, images.distractor_count));
-    std::cout << pairs.size() << " pairs matched and geometrically verified\n";
+    write_run_record(out / "run.tsv", record);
+    std::cout << pairs.size() << " pairs matched and geometrically verified in " << times.total
+              << " s\n";
 }
 
 }  // namespace image_search

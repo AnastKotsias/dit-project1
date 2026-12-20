@@ -10,6 +10,8 @@ from torchvision.transforms import v2, InterpolationMode
 
 
 LOCAL_ROW_SIZE = 132
+# Untimed LightGlue calls before the timed matching.
+WARMUP_CALLS = 3
 
 # Read the catalog of images from the cache directory.
 def read_catalog(cache):
@@ -142,10 +144,11 @@ def lightglue_command(args):
                 )
             pairs.append((query_id, target_id))
 
-    # Untimed trial call on a pair with points, so no pair time includes the setup.
+    # Untimed trial calls on a pair with points, so no pair time includes the setup.
     for query_id, target_id in pairs:
         if catalog[query_id]["count"] > 0 and catalog[target_id]["count"] > 0:
-            match_pair(catalog[query_id], catalog[target_id], matcher, device, rows)
+            for _ in range(WARMUP_CALLS):
+                match_pair(catalog[query_id], catalog[target_id], matcher, device, rows)
             break
 
     with Path(args.out).open("w", encoding="utf-8", newline="\n") as output:
