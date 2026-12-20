@@ -309,4 +309,11 @@ void write_query_results(const std::filesystem::path& path,
     check_write(output, path);
 }
 
+void write_run_record(const std::filesystem::path& path, const RunRecord& record) {
+    auto output = open_output(path);
+    for(const auto& [key, value] : record)
+        output << key << '\t' << value << '\n';
+    check_write(output, path);
+}
+
 }  // namespace image_search

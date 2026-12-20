@@ -1403,6 +1403,22 @@ void testQueryResultsOutput() {
     std::filesystem::remove(path);
 }
 
+// Test the run.tsv lines: one key and value per line, in the given order
+void testRunRecordOutput() {
+    const image_search::RunRecord record = {{"mode", "retrieval"}, {"D", "25000"},
+                                            {"rho", "0.8"}};
+    const auto path = std::filesystem::temp_directory_path() / "image_search_run.tsv";
+    image_search::write_run_record(path, record);
+    std::ifstream file(path);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    check(text == "mode\tretrieval\nD\t25000\nrho\t0.8\n", "run.tsv lines are wrong");
+    checkThrows([&] {
+        image_search::write_run_record(std::filesystem::temp_directory_path() /
+                                           "image_search_missing" / "run.tsv", record);
+    }, "run.tsv was written to a missing directory");
+    std::filesystem::remove(path);
+}
+
 // Test the HPatches ground-truth homography path and file parsing
 void testGroundTruthHomography() {
     check(image_search::ground_truth_homography_path("hp", "v_bird", 2) ==
@@ -1768,6 +1784,7 @@ int main() {
         testRetrievalResultsOutput();
         testQueryResultsOutput();
         testFixedResultsOutput();
+        testRunRecordOutput();
         testGroundTruthHomography();
         testCornerError();
         testGroundTruthMatchCount();

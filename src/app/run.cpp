@@ -11,6 +11,8 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -252,6 +254,60 @@ std::vector<FixedPairResult> evaluate_fixed_pairs(
     return results;
 }
 
+// a number or text in its default stream form, e.g. 0.8
+template<typename Value>
+void add_entry(RunRecord& record, const std::string& key, const Value& value) {
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text << value;
+    record.emplace_back(key, text.str());
+}
+
+// the settings of the run, keys as the options without the dash
+// distractors: the ones actually used, at most D
+RunRecord run_settings(const RunArgs& args, std::size_t distractor_count) {
+    RunRecord record;
+    add_entry(record, "cache", args.cache_dir);
+    add_entry(record, "split", args.split_file);
+    add_entry(record, "set", args.set_type);
+    add_entry(record, "mode", args.mode);
+    if(args.mode == "retrieval") {
+        add_entry(record, "repr", args.representation);
+        add_entry(record, "D", args.distractors);
+        add_entry(record, "distractors", distractor_count);
+        add_entry(record, "method", args.method);
+        // only the options of the selected method
+        if(args.method == "lsh") {
+            add_entry(record, "k", args.k);
+            add_entry(record, "L", args.tables);
+            add_entry(record, "w", args.w);
+        }
+        if(args.method == "hypercube") {
+            add_entry(record, "k", args.k);
+            add_entry(record, "w", args.w);
+            add_entry(record, "probes", args.probes);
+            add_entry(record, "M", args.max_candidates);
+        }
+        if(args.method == "ivfflat" || args.method == "ivfpq") {
+            add_entry(record, "kclusters", args.kclusters);
+            add_entry(record, "nprobe", args.nprobe);
+        }
+        if(args.method == "ivfpq") {
+            add_entry(record, "m", args.subvectors);
+            add_entry(record, "nbits", args.nbits);
+        }
+        add_entry(record, "C", args.candidate_count);
+    }
+    add_entry(record, "rho", args.rho);
+    add_entry(record, "tau", args.ransac.tau);
+    add_entry(record, "T", args.ransac.maximum_trials);
+    add_entry(record, "p", args.ransac.confidence);
+    add_entry(record, "adaptive", args.ransac.adaptive ? 1 : 0);
+    add_entry(record, "seed", args.seed);
+    add_entry(record, "device", args.device);
+    return record;
+}
+
 }  // namespace
 
 void run_verification(const RunArgs& args) {
@@ -396,6 +452,8 @@ void run_verification(const RunArgs& args) {
         write_fixed_summary(out / "summary-fixed.tsv", args.set_type, classic_pairs,
                             lightglue_pairs);
     }
+    // last, so run.tsv marks a finished run
+    write_run_record(out / "run.tsv", run_settings(args, images.distractor_count));
     std::cout << pairs.size() << " pairs matched and geometrically verified\n";
 }
 

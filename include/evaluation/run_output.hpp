@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace image_search {
@@ -63,6 +64,9 @@ struct FixedPairResult {
     double match_ms = 0.0;
     double ransac_ms = 0.0;
 };
+
+// "key value" entries of run.tsv, in writing order
+using RunRecord = std::vector<std::pair<std::string, std::string>>;
 
 // ann_overlap_C = |approximate ∩ exact| / |exact|, the same images compared
 // exact: TopC of the exhaustive search on the same database, never empty
@@ -124,6 +128,10 @@ void write_query_results(const std::filesystem::path& path,
                          const std::vector<QueryVerification>& classic,
                          const std::vector<QueryVerification>& lightglue,
                          const std::vector<CatalogImage>& catalog);
+
+// run.tsv: one "key value" line per entry, in the given order
+// throws if the file cannot be written
+void write_run_record(const std::filesystem::path& path, const RunRecord& record);
 
 }  // namespace image_search
 
