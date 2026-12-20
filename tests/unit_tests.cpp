@@ -1281,6 +1281,35 @@ void testRetrievalResultsOutput() {
     std::filesystem::remove(path);
 }
 
+// Test the fixed results lines: fractions, success and every NA case
+void testFixedResultsOutput() {
+    std::vector<image_search::CatalogImage> catalog(4);
+    catalog[0].id = "v_bird/1";
+    catalog[1].id = "v_bird/2";
+    catalog[2].id = "v_bird/3";
+    catalog[3].id = "v_bird/4";
+    // 12 of 20 within tau of H_GT, 15 inliers, corners 4 px off
+    image_search::FixedPairResult success{0, 1, 20, 12, 15, true, 4.0, 3.4, 1.25};
+    // valid, but corners 7 px off
+    image_search::FixedPairResult far{0, 2, 10, 2, 5, true, 7.0, 2.0, 0.5};
+    // 3 matches: no valid H, RANSAC skipped
+    image_search::FixedPairResult invalid{0, 3, 3, 1, 0, false, std::nullopt, 1.5, 0.0};
+    // no matches: both fractions NA
+    image_search::FixedPairResult empty{0, 3, 0, 0, 0, false, std::nullopt, 1.0, 0.0};
+    const auto path = std::filesystem::temp_directory_path() / "image_search_fixed.tsv";
+    image_search::write_fixed_results(path, {success, far, invalid, empty}, catalog);
+    std::ifstream file(path);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    check(text == "v_bird/1\tv_bird/2\t20\t12\t0.600000\t15\t0.750000\t1\t4.000000\t1\t"
+                  "3.400000\t1.250000\n"
+                  "v_bird/1\tv_bird/3\t10\t2\t0.200000\t5\t0.500000\t1\t7.000000\t0\t"
+                  "2.000000\t0.500000\n"
+                  "v_bird/1\tv_bird/4\t3\t1\t0.333333\t0\tNA\t0\tNA\t0\t1.500000\t0.000000\n"
+                  "v_bird/1\tv_bird/4\t0\t0\tNA\t0\tNA\t0\tNA\t0\t1.000000\t0.000000\n",
+          "fixed results lines are wrong");
+    std::filesystem::remove(path);
+}
+
 // Test the queries.tsv lines: metrics before and after, times, an empty list
 void testQueryResultsOutput() {
     std::vector<image_search::CatalogImage> catalog(4);
@@ -1683,6 +1712,7 @@ int main() {
         testReranking();
         testRetrievalResultsOutput();
         testQueryResultsOutput();
+        testFixedResultsOutput();
         testGroundTruthHomography();
         testCornerError();
         testGroundTruthMatchCount();

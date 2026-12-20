@@ -283,11 +283,14 @@ std::vector<QueryVerification> verify_matches(
             verification.candidate = candidate;
             verification.match_count = pair_matches.matches.size();
             verified[q].match_ms += pair_matches.match_ms;
-            const auto start = std::chrono::steady_clock::now();
-            verification.homography = estimate_homography_ransac(correspondences, config);
-            verification.ransac_ms = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - start).count();
-            verified[q].verify_ms += verification.ransac_ms;
+            // fewer than 4 matches: RANSAC skipped, invalid H, ransac_ms 0
+            if(correspondences.size() >= 4) {
+                const auto start = std::chrono::steady_clock::now();
+                verification.homography = estimate_homography_ransac(correspondences, config);
+                verification.ransac_ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start).count();
+                verified[q].verify_ms += verification.ransac_ms;
+            }
             valid_homographies += verification.homography.valid ? 1 : 0;
             ranking.push_back(std::move(verification));
             ++pair_index;
@@ -486,11 +489,14 @@ void run_verification(const RunArgs& args) {
                             lightglue_verified, catalog);
     } else {
         std::cout << "classic: ";
-        evaluate_fixed_pairs(pairs, classic_matches, classic_verified, catalog, load_features,
-                             args.ransac.tau);
+        const auto classic_pairs = evaluate_fixed_pairs(pairs, classic_matches, classic_verified,
+                                                        catalog, load_features, args.ransac.tau);
         std::cout << "lg: ";
-        evaluate_fixed_pairs(pairs, lightglue_matches, lightglue_verified, catalog,
-                             load_features, args.ransac.tau);
+        const auto lightglue_pairs =
+            evaluate_fixed_pairs(pairs, lightglue_matches, lightglue_verified, catalog,
+                                 load_features, args.ransac.tau);
+        write_fixed_results(out / "results-classic.tsv", classic_pairs, catalog);
+        write_fixed_results(out / "results-lg.tsv", lightglue_pairs, catalog);
     }
     std::cout << pairs.size() << " pairs matched and geometrically verified\n";
 }

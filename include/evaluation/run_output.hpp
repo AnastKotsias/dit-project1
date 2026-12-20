@@ -88,6 +88,15 @@ void write_retrieval_results(const std::filesystem::path& path,
                              const std::vector<QueryVerification>& verified,
                              const std::vector<CatalogImage>& catalog);
 
+// fixed results TSV: one line per pair, in pairs.tsv order
+// query_id target_id matches gt_matches gt_match_fraction inliers est_match_fraction
+// valid_H corner_px success match_ms ransac_ms
+// NA: fractions without matches, est_match_fraction without a valid H, missing corner_px
+// throws if the file cannot be written
+void write_fixed_results(const std::filesystem::path& path,
+                         const std::vector<FixedPairResult>& results,
+                         const std::vector<CatalogImage>& catalog);
+
 // queries.tsv: per query a classic line, then an lg line, even for an empty list
 // query_id matcher candidates recall_C ann_overlap_C R5_before R10_before AP10_before
 // R5_after R10_after AP10_after search_ms match_ms verify_ms total_ms

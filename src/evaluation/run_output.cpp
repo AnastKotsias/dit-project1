@@ -130,6 +130,38 @@ void write_retrieval_results(const std::filesystem::path& path,
     check_write(output, path);
 }
 
+void write_fixed_results(const std::filesystem::path& path,
+                         const std::vector<FixedPairResult>& results,
+                         const std::vector<CatalogImage>& catalog) {
+    auto output = open_output(path);
+    output << std::fixed << std::setprecision(6);
+    for(const auto& result : results) {
+        const double matches = static_cast<double>(result.matches);
+        output << catalog[result.query].id << '\t' << catalog[result.target].id << '\t'
+               << result.matches << '\t' << result.gt_matches << '\t';
+        // gt_matches / matches, also for an invalid H
+        if(result.matches > 0)
+            output << result.gt_matches / matches;
+        else
+            output << "NA";
+        output << '\t' << result.inliers << '\t';
+        // inliers / matches, only for a valid H
+        if(result.matches > 0 && result.valid)
+            output << result.inliers / matches;
+        else
+            output << "NA";
+        output << '\t' << (result.valid ? 1 : 0) << '\t';
+        if(result.corner_px)
+            output << *result.corner_px;
+        else
+            output << "NA";
+        const bool success = result.corner_px && *result.corner_px < kSuccessCornerPx;
+        output << '\t' << (success ? 1 : 0) << '\t' << result.match_ms << '\t'
+               << result.ransac_ms << '\n';
+    }
+    check_write(output, path);
+}
+
 void write_query_results(const std::filesystem::path& path,
                          const std::vector<std::size_t>& queries,
                          const std::vector<QueryRetrieval>& retrievals,
