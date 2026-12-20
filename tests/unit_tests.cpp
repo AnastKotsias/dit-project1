@@ -1241,6 +1241,32 @@ void testReranking() {
           "match-count ranking order is incorrect");
 }
 
+// Test the retrieval results lines: ranks before and after, invalid H with NA
+void testRetrievalResultsOutput() {
+    std::vector<image_search::CatalogImage> catalog(3);
+    catalog[0].id = "v_bird/1";
+    catalog[1].id = "v_bird/4";
+    catalog[2].id = "im7.jpg";
+    // catalog indices 1 and 2, initial ranks 2 and 3
+    auto valid = verifiedCandidate(1, 6, 1.4);
+    valid.match_count = 31;
+    auto failed = failedCandidate(2);
+    failed.match_count = 3;
+    // the second query has no candidates, so no lines
+    const std::vector<image_search::QueryVerification> verified = {{{valid, failed}, 0.0},
+                                                                   {{}, 0.0}};
+    const auto path = std::filesystem::temp_directory_path() / "image_search_results.tsv";
+    image_search::write_retrieval_results(path, {0, 0}, verified, catalog);
+    std::ifstream file(path);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    check(text == "v_bird/1\tv_bird/4\t2\t1\t31\t1\t6\t1.4\n"
+                  "v_bird/1\tim7.jpg\t3\t2\t3\t0\t0\tNA\n",
+          "retrieval results lines are wrong");
+    checkThrows([&] { image_search::write_retrieval_results(path, {0}, verified, catalog); },
+                "rankings of another query count were written");
+    std::filesystem::remove(path);
+}
+
 // Test the HPatches ground-truth homography path and file parsing
 void testGroundTruthHomography() {
     check(image_search::ground_truth_homography_path("hp", "v_bird", 2) ==
@@ -1583,6 +1609,7 @@ int main() {
         testHomographyRansac();
         testCandidateVerification();
         testReranking();
+        testRetrievalResultsOutput();
         testGroundTruthHomography();
         testCornerError();
         testRelevantPairEvaluation();

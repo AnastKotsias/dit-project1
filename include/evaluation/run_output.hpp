@@ -43,6 +43,15 @@ void write_matches(const std::filesystem::path& path, const std::vector<ImagePai
                    const std::vector<PairMatches>& matches,
                    const std::vector<CatalogImage>& catalog);
 
+// retrieval results TSV: one line per candidate, in final order within each query
+// query_id target_id rank_before rank_after matches valid_H inliers median_px
+// median_px NA without a valid homography
+// throws if the query and ranking counts differ or the file cannot be written
+void write_retrieval_results(const std::filesystem::path& path,
+                             const std::vector<std::size_t>& queries,
+                             const std::vector<QueryVerification>& verified,
+                             const std::vector<CatalogImage>& catalog);
+
 }  // namespace image_search
 
 #endif

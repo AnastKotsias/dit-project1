@@ -399,10 +399,17 @@ void run_verification(const RunArgs& args) {
     const auto lightglue_matches =
         read_lightglue_matches(lightglue_path, pairs, catalog, load_features);
 
-    verify_matches(groups, classic_matches, images, load_features, args.ransac,
-                   args.mode == "retrieval");
-    verify_matches(groups, lightglue_matches, images, load_features, args.ransac,
-                   args.mode == "retrieval");
+    const bool retrieval = args.mode == "retrieval";
+    const auto classic_verified =
+        verify_matches(groups, classic_matches, images, load_features, args.ransac, retrieval);
+    const auto lightglue_verified =
+        verify_matches(groups, lightglue_matches, images, load_features, args.ransac, retrieval);
+    if(retrieval) {
+        write_retrieval_results(out / "results-classic.tsv", images.queries, classic_verified,
+                                catalog);
+        write_retrieval_results(out / "results-lg.tsv", images.queries, lightglue_verified,
+                                catalog);
+    }
     std::cout << pairs.size() << " pairs matched and geometrically verified\n";
 }
 

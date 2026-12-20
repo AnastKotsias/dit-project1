@@ -54,4 +54,36 @@ void write_matches(const std::filesystem::path& path, const std::vector<ImagePai
     check_write(output, path);
 }
 
+void write_retrieval_results(const std::filesystem::path& path,
+                             const std::vector<std::size_t>& queries,
+                             const std::vector<QueryVerification>& verified,
+                             const std::vector<CatalogImage>& catalog) {
+    if(queries.size() != verified.size())
+        throw std::invalid_argument("query and ranking counts differ");
+
+    auto output = open_output(path);
+    // significant digits, an exact 4-point fit has a median near 1e-12
+    output << std::setprecision(6);
+    for(std::size_t q = 0; q < queries.size(); ++q) {
+        const auto& ranking = verified[q].ranking;
+        for(std::size_t position = 0; position < ranking.size(); ++position) {
+            const auto& verification = ranking[position];
+            const bool valid = verification.homography.valid;
+            // ranks from 1, rank_after is the final position
+            output << catalog[queries[q]].id << '\t'
+                   << catalog[verification.candidate.database_index].id << '\t'
+                   << verification.candidate.original_rank + 1 << '\t' << position + 1 << '\t'
+                   << verification.match_count << '\t' << (valid ? 1 : 0) << '\t'
+                   << final_inlier_count(verification) << '\t';
+            // invalid H: inliers 0, median NA
+            if(valid)
+                output << *verification.homography.median_error;
+            else
+                output << "NA";
+            output << '\n';
+        }
+    }
+    check_write(output, path);
+}
+
 }  // namespace image_search
