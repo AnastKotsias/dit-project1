@@ -11,7 +11,8 @@ The data are the full-size **HPatches** sequences (116 sequences of six images;
 **MIRFlickr-25K** photographs, which are used only as irrelevant distractors.
 
 The second assignment (geometric verification with SIFT and RANSAC, the
-`verify` program) is documented in [README2.md](README2.md).
+`verify` program) is documented in [README2.md](README2.md), and the third
+(retrieval with DINO v1 and matching with LightGlue) in [README3.md](README3.md).
 
 ## Contents
 
