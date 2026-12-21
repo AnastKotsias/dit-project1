@@ -177,7 +177,7 @@ of the run made with `-S 500 -seed 1`.
 │   │   └── experiment.hpp       ExperimentRunner (validation, test, report)
 │   ├── data/
 │   │   ├── dataset.hpp          ImageRecord, EvaluationDataset, split loading, path construction
-│   │   └── pipeline.hpp         batch extraction of training samples, BoVW vectors and local features
+│   │   └── pipeline.hpp         batch extraction of training samples and BoVW vectors, parallel_for_images
 │   ├── bovw/
 │   │   ├── image_features.hpp   SIFT extraction interface, descriptor sampling
 │   │   ├── kmeans.hpp           k-means (k-means++ and Lloyd), used by every clustering step
@@ -186,15 +186,15 @@ of the run made with `-S 500 -seed 1`.
 │   │   └── search.hpp           the five search classes, SearchResult, TopC candidates, result writer
 │   ├── geometry/
 │   │   ├── local_features.hpp   SIFT keypoints with their descriptors
-│   │   ├── descriptor_matching.hpp     nearest-neighbour matching with the Lowe ratio test
+│   │   ├── descriptor_matching.hpp     ratio test on RootSIFT rows
 │   │   ├── homography.hpp       normalized DLT, degeneracy checks, point projection
-│   │   └── geometric_verification.hpp  RANSAC, candidate verification and reranking
+│   │   └── geometric_verification.hpp  RANSAC and reranking
 │   └── evaluation/
-│       ├── geometric_evaluation.hpp    ground truth, corner error, per-query evaluation
-│       └── verification_output.hpp     output file of verify
+│       ├── geometric_evaluation.hpp    ground truth, corner error, gt matches
+│       └── run_output.hpp              the output files of verify run
 ├── src/
 │   ├── main.cpp                 search: a single run or the experiment mode
-│   ├── verify_main.cpp          verify: TopC candidates, geometric verification and reranking
+│   ├── verify_main.cpp          verify: prepare and run (README3.md)
 │   ├── app/, data/, bovw/, geometry/, evaluation/   one .cpp per header above
 │   └── search/
 │       ├── common.hpp/.cpp      private helpers shared by the methods (distances, IVF clustering, result building)

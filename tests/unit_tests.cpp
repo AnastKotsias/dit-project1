@@ -10,7 +10,6 @@
 #include "data/prepared_cache.hpp"
 #include "bovw/kmeans.hpp"
 #include "search/search.hpp"
-#include "evaluation/verification_output.hpp"
 #include "evaluation/run_output.hpp"
 
 #include <opencv2/core.hpp>
@@ -824,106 +823,6 @@ void testLocalFeatures() {
     check(same_values, "byte descriptors differ from the OpenCV SIFT values");
 }
 
-// Test that local features are extracted once and only read afterwards
-void testLocalFeatureStore() {
-    const auto directory = std::filesystem::temp_directory_path();
-    const std::vector<std::filesystem::path> paths = {
-        directory / "image_search_store_20.pgm", directory / "image_search_store_16.pgm",
-        directory / "image_search_store_blank.pgm"};
-    writeCheckerboard(paths[0], 20);
-    writeCheckerboard(paths[1], 16);
-    writeBlankImage(paths[2]);
-
-    image_search::LocalFeatureStore store(paths);
-    checkThrows([&] { store.features(0); },
-                "feature store returned features before loading them");
-
-    // a repeated index is extracted once
-    store.load({1, 0, 1});
-    check(store.loaded_count() == 2, "feature store loaded the wrong number of images");
-    const auto direct = image_search::extract_sift_features(paths[0]);
-    const auto& stored = store.features(0);
-    check(stored.points == direct.points &&
-              stored.descriptors.data == direct.descriptors.data,
-          "feature store returned different features than direct extraction");
-    store.load({0});
-    check(store.loaded_count() == 2, "feature store extracted an image twice");
-
-    // a failed load stores nothing
-    checkThrows([&] { store.load({2}); },
-                "feature store accepted an image without descriptors");
-    checkThrows([&] { store.load({3}); },
-                "feature store accepted an out-of-range index");
-    check(store.loaded_count() == 2, "failed loads changed the feature store");
-
-    for(const auto& path : paths)
-        std::filesystem::remove(path);
-}
-
-// Test the strict Lowe test on squared distances, ties, few candidates and the largest distance
-void testDescriptorMatching() {
-    image_search::LocalFeatureSet query;
-    query.points = {{{1.0, 2.0}, {3.0, 4.0}}};
-    query.descriptors = image_search::LocalDescriptorMatrix(2, 128);
-    query.descriptors.row(1)[0] = 10;
-
-    image_search::LocalFeatureSet candidate;
-    candidate.points = {{{5.0, 6.0}, {7.0, 8.0}, {9.0, 10.0}}};
-    candidate.descriptors = image_search::LocalDescriptorMatrix(3, 128);
-    candidate.descriptors.row(1)[0] = 1;
-    candidate.descriptors.row(2)[0] = 20;
-
-    const auto matches = image_search::match_descriptors(query, candidate, 0.5);
-    check(matches.size() == 1, "descriptor ratio matching accepted the wrong matches");
-    check(matches.front().query_descriptor_index == 0 &&
-          matches.front().candidate_descriptor_index == 0,
-          "descriptor matching selected the wrong nearest descriptors");
-
-    candidate.descriptors.data[3] = 0;
-    const auto tied = image_search::match_descriptors(query, candidate, 0.5);
-    check(tied.front().candidate_descriptor_index == 0,
-          "descriptor matching did not use the lowest index for a tie");
-    checkThrows([&] { image_search::match_descriptors(query, candidate, 0.0); },
-                "descriptor matching accepted an invalid rho");
-
-    candidate.points.resize(1);
-    candidate.descriptors = image_search::LocalDescriptorMatrix(1, 128);
-    check(image_search::match_descriptors(query, candidate, 0.5).empty(),
-          "descriptor matching accepted a candidate with one descriptor");
-
-    // d1 / d2 = 0.9 fails rho = 0.85, though D1 / D2 = 0.81
-    image_search::LocalFeatureSet single_query;
-    single_query.points = {{{1.0, 2.0}}};
-    single_query.descriptors = image_search::LocalDescriptorMatrix(1, 128);
-    image_search::LocalFeatureSet ratio_candidate;
-    ratio_candidate.points = {{{5.0, 6.0}, {7.0, 8.0}}};
-    ratio_candidate.descriptors = image_search::LocalDescriptorMatrix(2, 128);
-    ratio_candidate.descriptors.row(0)[0] = 9;
-    ratio_candidate.descriptors.row(1)[0] = 10;
-    check(image_search::match_descriptors(single_query, ratio_candidate, 0.85).empty(),
-          "descriptor matching compared squared distances with rho instead of rho squared");
-
-    // d1 / d2 = 0.8 passes rho = 0.85
-    ratio_candidate.descriptors.row(0)[0] = 8;
-    const auto ratio_matches =
-        image_search::match_descriptors(single_query, ratio_candidate, 0.85);
-    check(ratio_matches.size() == 1 &&
-              std::abs(ratio_matches.front().descriptor_distance - 8.0) < 1e-12,
-          "descriptor matching rejected a match below the Lowe ratio");
-
-    // largest distances: D1 = 128 * 254^2, D2 = 128 * 255^2, d1 / d2 = 254 / 255
-    std::fill(single_query.descriptors.data.begin(), single_query.descriptors.data.end(), 255);
-    std::fill(ratio_candidate.descriptors.row(0), ratio_candidate.descriptors.row(0) + 128, 1);
-    std::fill(ratio_candidate.descriptors.row(1), ratio_candidate.descriptors.row(1) + 128, 0);
-    const auto extreme_matches =
-        image_search::match_descriptors(single_query, ratio_candidate, 0.999);
-    check(extreme_matches.size() == 1 &&
-              extreme_matches.front().candidate_descriptor_index == 0 &&
-              std::abs(extreme_matches.front().descriptor_distance -
-                       254.0 * std::sqrt(128.0)) < 1e-9,
-          "descriptor matching overflowed on the largest SIFT distances");
-}
-
 // Test the ratio test on float RootSIFT rows: indices, ties, rho squared, invalid input
 void testRootSiftMatching() {
     // query 0 near target 0, query 1 between targets 1 and 2
@@ -1123,11 +1022,10 @@ void testHomographyRansac() {
     for(std::size_t index = 0; index < source.size(); ++index) {
         matches.push_back({source[index],
                            {source[index][0] + 20.0,
-                            source[index][1] + 10.0},
-                           0.0, index, index});
+                            source[index][1] + 10.0}});
     }
-    matches.push_back({{30.0, 30.0}, {200.0, 150.0}, 0.0, 5, 5});
-    matches.push_back({{70.0, 50.0}, {15.0, 180.0}, 0.0, 6, 6});
+    matches.push_back({{30.0, 30.0}, {200.0, 150.0}});
+    matches.push_back({{70.0, 50.0}, {15.0, 180.0}});
 
     image_search::RansacConfig config;
     config.maximum_trials = 500;
@@ -1161,83 +1059,10 @@ void testHomographyRansac() {
     std::vector<image_search::DescriptorMatch> collinear_matches;
     for(std::size_t index = 0; index < 5; ++index) {
         const double t = static_cast<double>(index);
-        collinear_matches.push_back({{t, t}, {t + 4.0, t - 2.0}, 0.0, index, index});
+        collinear_matches.push_back({{t, t}, {t + 4.0, t - 2.0}});
     }
     check(!image_search::estimate_homography_ransac(collinear_matches, config).valid,
           "RANSAC accepted all-collinear matches");
-}
-
-// Build features where point i has its own descriptor, so it only matches point i of an image built the same way.
-image_search::LocalFeatureSet distinctFeatures(const std::vector<image_search::Point2>& points) {
-    image_search::LocalFeatureSet features;
-    features.points = points;
-    features.descriptors = image_search::LocalDescriptorMatrix(points.size(), 128);
-    // D1 = 0 for the same row, D2 = 2 * 100^2 for any other row
-    for(std::size_t row = 0; row < points.size(); ++row)
-        features.descriptors.row(row)[row] = 100;
-    features.status = image_search::SiftExtractionStatus::Success;
-    return features;
-}
-
-// Test matching and RANSAC of a whole TopC list followed by reranking
-void testCandidateVerification() {
-    const std::vector<image_search::Point2> query_points = {
-        {0.0, 0.0}, {100.0, 0.0}, {0.0, 100.0}, {100.0, 100.0},
-        {50.0, 30.0}, {30.0, 30.0}, {70.0, 50.0}};
-    const auto query = distinctFeatures(query_points);
-
-    // index 10: 3 points, query rows 3 to 6 tie at D1 = D2, so M = 3 and RANSAC fails
-    // index 11: 5 translated points and 2 wrong ones
-    // index 12: all 7 points translated
-    std::vector<image_search::Point2> translated;
-    for(const auto& point : query_points)
-        translated.push_back({point[0] + 20.0, point[1] + 10.0});
-    auto with_outliers = translated;
-    with_outliers[5] = {200.0, 150.0};
-    with_outliers[6] = {15.0, 180.0};
-    const std::vector<image_search::LocalFeatureSet> database = {
-        distinctFeatures({translated.begin(), translated.begin() + 3}),
-        distinctFeatures(with_outliers),
-        distinctFeatures(translated)};
-
-    std::vector<std::size_t> requested;
-    const image_search::FeatureLookup lookup =
-        [&](std::size_t index) -> const image_search::LocalFeatureSet& {
-            requested.push_back(index);
-            return database.at(index - 10);
-        };
-    const std::vector<image_search::SearchCandidate> candidates = {
-        {10, 0, "first"}, {11, 1, "second"}, {12, 2, "third"}};
-    image_search::RansacConfig config;
-    config.maximum_trials = 500;
-    const auto result = image_search::verify_candidates(
-        candidates, query, lookup, 0.8, config);
-
-    check(requested == std::vector<std::size_t>({10, 11, 12}),
-          "candidate verification looked up the wrong database indices");
-    // 7, 5 and 0 final inliers
-    check(result.ranking.size() == 3 &&
-              result.ranking[0].candidate.id == "third" &&
-              result.ranking[0].candidate.database_index == 12 &&
-              result.ranking[0].candidate.original_rank == 2 &&
-              result.ranking[1].candidate.id == "second" &&
-              result.ranking[2].candidate.id == "first",
-          "candidate verification did not rerank by final inliers");
-    check(result.ranking[0].match_count == 7 && result.ranking[1].match_count == 7 &&
-              result.ranking[2].match_count == 3,
-          "candidate verification did not count the Lowe matches");
-    check(image_search::final_inlier_count(result.ranking[0]) == 7 &&
-              image_search::final_inlier_count(result.ranking[1]) == 5 &&
-              image_search::final_inlier_count(result.ranking[2]) == 0 &&
-              !result.ranking[2].homography.valid,
-          "candidate verification returned wrong inlier counts");
-    check(equalUpToScale(result.ranking[1].homography.matrix,
-                         {1.0, 0.0, 20.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0}),
-          "candidate verification did not estimate the expected translation");
-
-    // a short TopC verifies only the returned candidates
-    const auto empty = image_search::verify_candidates({}, query, lookup, 0.8, config);
-    check(empty.ranking.empty(), "candidate verification invented candidates");
 }
 
 // Build a verified candidate with the given original rank, inlier count and median error.
@@ -1272,10 +1097,10 @@ bool hasOriginalRanks(const std::vector<image_search::CandidateVerification>& ra
     return true;
 }
 
-// Test reranking by inliers, median error and original rank, and the match-count ranking
+// Test reranking by inliers, median error and original rank
 void testReranking() {
     // input in original order; ranks 3 and 5 tie on inliers and median
-    std::vector<image_search::CandidateVerification> verifications = {
+    const std::vector<image_search::CandidateVerification> verifications = {
         failedCandidate(0),
         verifiedCandidate(1, 6, 1.0),
         verifiedCandidate(2, 8, 2.0),
@@ -1289,13 +1114,6 @@ void testReranking() {
     // 8 inliers, then 6 by median, then by rank, failures last in original order
     check(hasOriginalRanks(image_search::rerank_candidates(verifications), {2, 3, 5, 1, 0, 4}),
           "geometric reranking order is incorrect");
-
-    // by Lowe matches only, a failed candidate can come first, ties by rank
-    const std::vector<std::size_t> match_counts = {12, 30, 12, 7, 30, 1};
-    for(std::size_t i = 0; i < verifications.size(); ++i)
-        verifications[i].match_count = match_counts[i];
-    check(hasOriginalRanks(image_search::rank_by_match_count(verifications), {1, 4, 0, 2, 3, 5}),
-          "match-count ranking order is incorrect");
 }
 
 // Test the retrieval results lines: ranks before and after, invalid H with NA
@@ -1419,14 +1237,8 @@ void testRunRecordOutput() {
     std::filesystem::remove(path);
 }
 
-// Test the HPatches ground-truth homography path and file parsing
+// Test the HPatches ground-truth homography file parsing
 void testGroundTruthHomography() {
-    check(image_search::ground_truth_homography_path("hp", "v_bird", 2) ==
-              std::filesystem::path("hp") / "v_bird" / "H_1_2",
-          "ground truth homography path is incorrect");
-    checkThrows([] { image_search::ground_truth_homography_path("hp", "v_bird", 1); },
-                "ground truth path accepted the query image");
-
     // several spaces, upper-case exponent, trailing blank line
     const auto valid = writeTemporaryFile("image_search_H_valid",
         "0.5  -1E-5  20 \n0  1  10 \n-9.5E-6  0  1 \n\n");
@@ -1483,7 +1295,7 @@ void testGroundTruthMatchCount() {
     // H_GT: x + 10
     const image_search::Matrix3 translation = {1, 0, 10, 0, 1, 0, 0, 0, 1};
     const auto match = [](double x, double candidate_x) {
-        return image_search::DescriptorMatch{{x, 5.0}, {candidate_x, 5.0}, 0.0, 0, 0};
+        return image_search::DescriptorMatch{{x, 5.0}, {candidate_x, 5.0}};
     };
     // errors 0, 2.9, 3 and 20 px
     const std::vector<image_search::DescriptorMatch> matches = {
@@ -1494,260 +1306,6 @@ void testGroundTruthMatchCount() {
     const image_search::Matrix3 at_infinity = {1, 0, 0, 0, 1, 0, 1, 0, 0};
     check(image_search::ground_truth_match_count(at_infinity, {match(0.0, 0.0)}, 3.0) == 0,
           "a point projected to infinity was counted");
-}
-
-// Test the corner error and failure cases of the 5 relevant pairs of a query
-void testRelevantPairEvaluation() {
-    // <hp>/v_test/H_1_j, only for the pairs with a valid estimate
-    const auto hp_dir = std::filesystem::temp_directory_path() / "image_search_hp";
-    std::filesystem::create_directories(hp_dir / "v_test");
-    for(const std::string name : {"H_1_2", "H_1_3", "H_1_5"})
-        writeTemporaryFile("image_search_hp/v_test/" + name, "1 0 20\n0 1 10\n0 0 1\n");
-
-    const image_search::Matrix3 translation = {1, 0, 20, 0, 1, 10, 0, 0, 1};
-    const image_search::Matrix3 identity = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-    const image_search::Matrix3 at_infinity = {1, 0, 0, 0, 1, 0, 1, 0, 0};
-    const auto verified = [](std::size_t rank, const std::string& id, bool valid,
-                             const image_search::Matrix3& matrix) {
-        image_search::CandidateVerification verification;
-        verification.candidate = {rank, rank, id};
-        verification.homography.valid = valid;
-        verification.homography.matrix = matrix;
-        return verification;
-    };
-    // v_test/6 not in TopC, non-relevant candidates ignored
-    std::vector<image_search::CandidateVerification> ranking = {
-        verified(0, "im7.jpg", true, identity),
-        verified(1, "v_test/5", true, at_infinity),
-        verified(2, "v_test/3", true, identity),
-        verified(3, "v_other/2", true, identity),
-        verified(4, "v_test/4", false, identity),
-        verified(5, "v_test/2", true, translation)};
-    // v_test/2: original rank 1, now at position 6
-    ranking[5].candidate.original_rank = 0;
-    ranking[5].match_count = 40;
-    ranking[5].homography.inlier_indices = {0, 1, 2, 3, 4, 5, 6};
-    // v_test/4: failed RANSAC keeps its matches, S(I) = 0
-    ranking[4].match_count = 9;
-    ranking[4].homography.inlier_indices = {0, 1, 2, 3};
-    const auto pairs = image_search::evaluate_relevant_pairs(
-        ranking, hp_dir.string(), "v_test", 160, 120);
-
-    // ranks from original_rank and from the position in the ranking
-    check(pairs[0].image_number == 2 && pairs[0].before_rank == 1 && pairs[0].after_rank == 6 &&
-              pairs[0].match_count == 40 && pairs[0].inlier_count == 7,
-          "relevant pair ranks, matches or inliers are incorrect");
-    check(pairs[2].match_count == 9 && pairs[2].inlier_count == 0,
-          "failed RANSAC pair did not keep its matches with zero inliers");
-    // H = H_GT: zero error; identity: every corner off by (20, 10)
-    check(pairs[0].corner_error.has_value() && near(*pairs[0].corner_error, 0.0) &&
-              pairs[1].corner_error.has_value() &&
-              near(*pairs[1].corner_error, std::sqrt(500.0)),
-          "relevant pair corner error is incorrect");
-    // RANSAC failure and a corner at infinity: retrieved, no corner error
-    check(pairs[2].retrieved && !pairs[2].corner_error.has_value() &&
-              pairs[3].retrieved && !pairs[3].corner_error.has_value(),
-          "relevant pair without a valid estimate received a corner error");
-    check(!pairs[4].retrieved && !pairs[4].corner_error.has_value() &&
-              pairs[4].before_rank == 0 && pairs[4].inlier_count == 0,
-          "relevant image outside TopC was evaluated");
-
-    // valid estimate without H_1_j^GT: error, not a silent skip
-    checkThrows([&] {
-        image_search::evaluate_relevant_pairs(
-            {verified(0, "v_test/6", true, identity)}, hp_dir.string(), "v_test", 160, 120);
-    }, "missing ground truth homography was skipped");
-    std::filesystem::remove_all(hp_dir);
-}
-
-// Test the before and after rankings, metrics, times and pairs of one query
-void testQueryEvaluation() {
-    const auto hp_dir = std::filesystem::temp_directory_path() / "image_search_hp_query";
-    std::filesystem::create_directories(hp_dir / "v_q");
-    for(const std::string name : {"H_1_2", "H_1_3"})
-        writeTemporaryFile("image_search_hp_query/v_q/" + name, "1 0 20\n0 1 10\n0 0 1\n");
-
-    const image_search::Matrix3 translation = {1, 0, 20, 0, 1, 10, 0, 0, 1};
-    const image_search::Matrix3 identity = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-
-    // TopC, C = 12: v_q/2 at rank 2 with 30 inliers, v_q/3 at rank 11 with 20
-    image_search::CandidateSearchResult candidates;
-    candidates.query_time_ms = 2.0;
-    std::vector<image_search::CandidateVerification> verifications;
-    for(std::size_t rank = 0; rank < 12; ++rank) {
-        std::string id = "im" + std::to_string(rank) + ".jpg";
-        image_search::CandidateVerification verification;
-        if(rank == 1 || rank == 10) {
-            id = rank == 1 ? "v_q/2" : "v_q/3";
-            verification.homography.valid = true;
-            verification.homography.matrix = rank == 1 ? translation : identity;
-            verification.homography.inlier_indices.resize(rank == 1 ? 30 : 20);
-            verification.homography.median_error = 1.0;
-        }
-        verification.candidate = {rank, rank, id};
-        candidates.candidates.push_back(verification.candidate);
-        verifications.push_back(verification);
-    }
-    // by matches: v_q/3, im0.jpg, v_q/2, then the rest in original order
-    verifications[10].match_count = 50;
-    verifications[0].match_count = 40;
-    verifications[1].match_count = 10;
-    image_search::VerificationResult verification;
-    verification.ranking = image_search::rerank_candidates(verifications);
-    verification.verification_time_ms = 3.5;
-
-    const auto query = image_search::evaluate_query(
-        candidates, verification, hp_dir.string(), "v_q", 160, 120);
-    check(query.candidate_count == 12 && query.before_ids.size() == 10 &&
-              query.after.size() == 10 && query.before_ids[1] == "v_q/2" &&
-              query.after[0].candidate.id == "v_q/2" && query.after[1].candidate.id == "v_q/3",
-          "query evaluation did not keep the first 10 of both rankings");
-    // before: relevant at rank 2; after: ranks 1 and 2; matches: ranks 1 and 3
-    check(near(query.before_metrics.recall_10, 0.2) && near(query.before_metrics.ap_10, 0.1) &&
-              near(query.after_metrics.recall_5, 0.4) && near(query.after_metrics.ap_10, 0.4) &&
-              near(query.match_count_metrics.ap_10, (1.0 + 2.0 / 3.0) / 5.0),
-          "query evaluation metrics are incorrect");
-    check(query.total_time_ms == 5.5, "query total time is not T_candidates + T_verify");
-    // v_q/3 at rank 11 of TopC is still evaluated
-    check(query.pairs[1].corner_error.has_value() &&
-              near(*query.pairs[1].corner_error, std::sqrt(500.0)) && !query.pairs[2].retrieved,
-          "query evaluation did not evaluate relevant pairs below rank 10");
-
-    // verification must cover every candidate
-    verification.ranking.pop_back();
-    checkThrows([&] {
-        image_search::evaluate_query(candidates, verification, hp_dir.string(), "v_q", 160, 120);
-    }, "query evaluation accepted a verification of fewer candidates");
-    std::filesystem::remove_all(hp_dir);
-}
-
-// Test the valid and accurate rates and the mean corner error over all relevant pairs
-void testHomographyAccuracy() {
-    const auto pair = [](bool retrieved, std::optional<double> error) {
-        image_search::PairEvaluation evaluation;
-        evaluation.retrieved = retrieved;
-        evaluation.corner_error = error;
-        return evaluation;
-    };
-    // 2 queries, 10 pairs: 4 valid, 1 RANSAC failure, 5 outside TopC
-    std::vector<image_search::PairEvaluation> pairs = {
-        pair(true, 0.5), pair(true, 2.0), pair(true, 4.0), pair(true, 5.0),
-        pair(true, std::nullopt)};
-    for(int i = 0; i < 5; ++i)
-        pairs.push_back(pair(false, std::nullopt));
-
-    const auto accuracy = image_search::summarize_homography_accuracy(pairs);
-    check(near(accuracy.valid_rate, 0.4),
-          "valid homography rate does not divide by all relevant pairs");
-    // E_corner = 5 is not below 5 px
-    check(near(accuracy.accurate_rates[0], 0.1) && near(accuracy.accurate_rates[1], 0.2) &&
-              near(accuracy.accurate_rates[2], 0.3),
-          "accurate homography rates at 1, 3, 5 px are incorrect");
-    // (0.5 + 2 + 4 + 5) / 4, invalid pairs excluded
-    check(accuracy.mean_corner_error.has_value() && near(*accuracy.mean_corner_error, 2.875),
-          "mean corner error is not over the valid pairs only");
-
-    // no valid estimate: rates 0, mean NA, not 0
-    const auto none = image_search::summarize_homography_accuracy(
-        {pair(true, std::nullopt), pair(false, std::nullopt)});
-    check(none.valid_rate == 0.0 && !none.mean_corner_error.has_value(),
-          "mean corner error was set without a valid estimate");
-}
-
-// Test the verify output format, missing ranks, NA values and the summaries
-void testVerificationOutput() {
-    image_search::CandidateVerification valid;
-    valid.candidate = {0, 0, "v_a/2"};
-    valid.homography.valid = true;
-    valid.homography.inlier_indices = {0, 1, 2, 3, 4};
-    valid.homography.median_error = 0.5;
-    image_search::CandidateVerification failed;
-    failed.candidate = {1, 1, "im1.jpg"};
-
-    // TopC of 2: ranks 3 to 10 missing, one corner error of 2 px
-    image_search::QueryEvaluation first;
-    first.sequence = "v_a";
-    first.candidate_count = 2;
-    first.before_ids = {"im1.jpg", "v_a/2"};
-    first.after = {valid, failed};
-    first.before_metrics = {0.2, 0.2, 0.1};
-    first.after_metrics = {0.2, 0.2, 0.2};
-    first.match_count_metrics = {0.2, 0.2, 0.05};
-    first.candidate_time_ms = 2.0;
-    first.verification_time_ms = 3.0;
-    first.total_time_ms = 5.0;
-    for(int j = 2; j <= 6; ++j)
-        first.pairs[static_cast<std::size_t>(j - 2)].image_number = j;
-    // v_a/2: rank 2 before, 1 after
-    first.pairs[0] = {2, true, 2, 1, 12, 5, 2.0};
-    // TopC of 1, no relevant image, no valid estimate
-    image_search::QueryEvaluation second;
-    second.pairs = first.pairs;
-    second.pairs[0] = {2, false, 0, 0, 0, 0, std::nullopt};
-    second.sequence = "i_b";
-    second.candidate_count = 1;
-    second.before_ids = {"im1.jpg"};
-    second.after = {failed};
-    second.candidate_time_ms = 4.0;
-    second.verification_time_ms = 1.0;
-    second.total_time_ms = 5.0;
-
-    const auto read_output = [](const std::filesystem::path& path) {
-        std::ifstream file(path);
-        return std::string(std::istreambuf_iterator<char>(file),
-                           std::istreambuf_iterator<char>());
-    };
-    const auto path = std::filesystem::temp_directory_path() / "image_search_verify_output";
-    // C = 2: only i_b returned fewer candidates
-    image_search::write_verification_results(path.string(), "Exact", 2, {first, second});
-    const std::string text = read_output(path);
-
-    check(text.rfind("Exact\nQuery: v_a\nCandidates: 2\n"
-                     "Before-Rank-1: im1.jpg\nBefore-Rank-2: v_a/2\nBefore-Rank-3: -\n", 0) == 0,
-          "verify output does not start with the method and first query");
-    // inliers 0 and median NA on RANSAC failure, '-' for missing ranks
-    check(text.find("After-Rank-1: v_a/2\nAfter-Inliers-1: 5\nAfter-MedianError-1: 0.5000\n"
-                    "After-Rank-2: im1.jpg\nAfter-Inliers-2: 0\nAfter-MedianError-2: NA\n"
-                    "After-Rank-3: -\nAfter-Inliers-3: -\nAfter-MedianError-3: -\n") !=
-              std::string::npos,
-          "verify output after-ranking lines are incorrect");
-    // metrics, then the extra fields in order
-    check(text.find("After-MedianError-10: -\nBefore-Recall@5: 0.2000\nBefore-Recall@10: 0.2000\n"
-                    "Before-AP@10: 0.1000\nAfter-Recall@5: 0.2000\nAfter-Recall@10: 0.2000\n"
-                    "After-AP@10: 0.2000\nCandidateTimeMs: 2.0000\n"
-                    "VerificationTimeMs: 3.0000\nTotalTimeMs: 5.0000\n"
-                    "MatchCount-Recall@5: 0.2000\n"
-                    "MatchCount-Recall@10: 0.2000\nMatchCount-AP@10: 0.0500\n"
-                    "Pair-2-BeforeRank: 2\nPair-2-AfterRank: 1\nPair-2-Matches: 12\n"
-                    "Pair-2-Inliers: 5\nPair-2-CornerErrorPx: 2.0000\n"
-                    "Pair-3-BeforeRank: -\n") != std::string::npos,
-          "verify output query lines are incorrect");
-    // 10 pairs, one valid with E_corner = 2 px
-    const std::string summary =
-        "MeanBeforeRecall@5: 0.1000\nMeanBeforeRecall@10: 0.1000\nMeanBeforeMAP@10: 0.0500\n"
-        "MeanAfterRecall@5: 0.1000\nMeanAfterRecall@10: 0.1000\nMeanAfterMAP@10: 0.1000\n"
-        "AverageCandidateTimeMs: 3.0000\nAverageVerificationTimeMs: 2.0000\n"
-        "AverageTotalTimeMs: 5.0000\nValidHomographyRate: 0.1000\n"
-        "AccurateHomographyRate5px: 0.1000\nMeanCornerErrorPx: 2.0000\n"
-        "AccurateHomographyRate1px: 0.0000\nAccurateHomographyRate3px: 0.1000\n"
-        "MeanMatchCountRecall@5: 0.1000\nMeanMatchCountRecall@10: 0.1000\n"
-        "MeanMatchCountMAP@10: 0.0250\nQueriesBelowC: 1\n";
-    check(text.find("\n\n" + summary + "Illumination-Queries: 1\n") != std::string::npos,
-          "verify output summary is incorrect");
-    // i_b alone: no valid estimate; v_a alone: 1 valid pair of 5
-    check(text.find("Illumination-MeanCornerErrorPx: NA\n") != std::string::npos &&
-              text.find("Viewpoint-ValidHomographyRate: 0.2000\n") != std::string::npos,
-          "verify output group summaries are incorrect");
-
-    // no viewpoint query: no viewpoint lines
-    image_search::write_verification_results(path.string(), "Exact", 2, {second});
-    check(read_output(path).find("Viewpoint-") == std::string::npos,
-          "verify output printed a summary for a group without queries");
-    checkThrows([&] {
-                    image_search::write_verification_results(path.string(), "Exact", 0, {second});
-                },
-                "verify output accepted C = 0");
-    std::filesystem::remove(path);
 }
 
 }
@@ -1772,14 +1330,11 @@ int main() {
         testCache();
         testBowRecordIndices();
         testLocalFeatures();
-        testLocalFeatureStore();
-        testDescriptorMatching();
         testRootSiftMatching();
         testHomographyProjection();
         testHomographyEstimation();
         testDegeneracyChecks();
         testHomographyRansac();
-        testCandidateVerification();
         testReranking();
         testRetrievalResultsOutput();
         testQueryResultsOutput();
@@ -1788,10 +1343,6 @@ int main() {
         testGroundTruthHomography();
         testCornerError();
         testGroundTruthMatchCount();
-        testRelevantPairEvaluation();
-        testQueryEvaluation();
-        testHomographyAccuracy();
-        testVerificationOutput();
     } catch(const std::exception& error) {
         std::cerr << "unit test failure: " << error.what() << '\n';
         return 1;

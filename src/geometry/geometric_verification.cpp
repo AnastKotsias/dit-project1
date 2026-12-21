@@ -1,7 +1,6 @@
 #include "geometry/geometric_verification.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -214,23 +213,6 @@ HomographyResult estimate_homography_ransac(
     return result;
 }
 
-CandidateVerification verify_candidate(
-    const SearchCandidate& candidate,
-    const LocalFeatureSet& query_features,
-    const LocalFeatureSet& candidate_features,
-    double rho,
-    const RansacConfig& config) {
-    CandidateVerification verification;
-    verification.candidate = candidate;
-    // Lowe test: d1 < rho d2
-    const auto matches = match_descriptors(query_features, candidate_features, rho);
-    // M, also the naive ranking by accepted matches
-    verification.match_count = matches.size();
-    // M < 4 or no valid H: invalid result, S(I) = 0
-    verification.homography = estimate_homography_ransac(matches, config);
-    return verification;
-}
-
 std::size_t final_inlier_count(const CandidateVerification& verification) {
     // RANSAC failure gives zero inliers by convention
     if(!verification.homography.valid)
@@ -266,44 +248,6 @@ std::vector<CandidateVerification> rerank_candidates(
         return first.candidate.original_rank < second.candidate.original_rank;
     });
     return verifications;
-}
-
-std::vector<CandidateVerification> rank_by_match_count(
-    std::vector<CandidateVerification> verifications) {
-    std::sort(verifications.begin(), verifications.end(),
-              [](const CandidateVerification& first,
-                 const CandidateVerification& second) {
-        // 1st key: Lowe matches descending, a failed RANSAC still counts its matches
-        if(first.match_count != second.match_count)
-            return first.match_count > second.match_count;
-        // 2nd key: original BoVW/ANN order
-        return first.candidate.original_rank < second.candidate.original_rank;
-    });
-    return verifications;
-}
-
-VerificationResult verify_candidates(
-    const std::vector<SearchCandidate>& candidates,
-    const LocalFeatureSet& query_features,
-    const FeatureLookup& load_features,
-    double rho,
-    const RansacConfig& config) {
-    // T_verify starts once TopC(Q) is available
-    const auto start = std::chrono::steady_clock::now();
-    std::vector<CandidateVerification> verifications;
-    verifications.reserve(candidates.size());
-    // only the returned candidates, fewer than C for some ANN methods
-    for(const auto& candidate : candidates)
-        verifications.push_back(verify_candidate(
-            candidate, query_features, load_features(candidate.database_index),
-            rho, config));
-
-    VerificationResult result;
-    // S(I) descending, median ascending, original rank
-    result.ranking = rerank_candidates(std::move(verifications));
-    result.verification_time_ms = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - start).count();
-    return result;
 }
 
 }  // namespace image_search

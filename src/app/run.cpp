@@ -148,8 +148,7 @@ std::vector<DescriptorMatch> correspondences_of(const PairMatches& pair_matches,
     std::vector<DescriptorMatch> correspondences;
     correspondences.reserve(pair_matches.matches.size());
     for(const auto& match : pair_matches.matches) {
-        correspondences.push_back({query.points[match.query], target.points[match.target],
-                                   0.0, match.query, match.target});
+        correspondences.push_back({query.points[match.query], target.points[match.target]});
     }
     return correspondences;
 }
