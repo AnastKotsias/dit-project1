@@ -34,7 +34,7 @@ T_VALUES=${T_VALUES-"500 1000 5000"}
 FIXED_T_VALUES=${FIXED_T_VALUES-"500 1000 2000 5000"}
 
 # frozen after the matching phase: highest success rate
-FROZEN_MATCHING=${FROZEN_MATCHING:-"0.8 3 2000 1"}
+FROZEN_MATCHING=${FROZEN_MATCHING:-"0.8 5 5000 0"}
 
 # tune: base options of each method, then the values tried one at a time
 TUNE_D=${TUNE_D:-10000}
