@@ -494,6 +494,11 @@ void run_verification(const RunArgs& args) {
     const auto lightglue_verified =
         verify_matches(groups, lightglue_matches, images, load_features, args.ransac, retrieval);
     times.verify = seconds_since(stage_start);
+    stage_start = Clock::now();
+    // final H and inliers of every pair, in both modes
+    write_final_inliers(out / "inliers-classic.tsv", images.queries, classic_verified, catalog);
+    write_final_inliers(out / "inliers-lg.tsv", images.queries, lightglue_verified, catalog);
+    times.write += seconds_since(stage_start);
     if(retrieval) {
         stage_start = Clock::now();
         write_retrieval_results(out / "results-classic.tsv", images.queries, classic_verified,

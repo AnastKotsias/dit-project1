@@ -1142,6 +1142,30 @@ void testRetrievalResultsOutput() {
     std::filesystem::remove(path);
 }
 
+// Test the inliers lines: H and inlier positions, only the count for an invalid H
+void testFinalInliersOutput() {
+    std::vector<image_search::CatalogImage> catalog(3);
+    catalog[0].id = "v_bird/1";
+    catalog[1].id = "v_bird/4";
+    catalog[2].id = "im7.jpg";
+    auto valid = verifiedCandidate(1, 4, 0.5);
+    valid.homography.matrix = {1.0, 0.0, 2.5, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0};
+    valid.homography.inlier_indices = {0, 3, 4, 9};
+    // the second query has no candidates, so no lines
+    const std::vector<image_search::QueryVerification> verified = {
+        {{valid, failedCandidate(2)}, 0.0}, {{}, 0.0}};
+    const auto path = std::filesystem::temp_directory_path() / "image_search_inliers.tsv";
+    image_search::write_final_inliers(path, {0, 0}, verified, catalog);
+    std::ifstream file(path);
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    check(text == "v_bird/1\tv_bird/4\t4\t1\t0\t2.5\t0\t1\t-1\t0\t0\t1\t0\t3\t4\t9\n"
+                  "v_bird/1\tim7.jpg\t0\n",
+          "final inliers lines are wrong");
+    checkThrows([&] { image_search::write_final_inliers(path, {0}, verified, catalog); },
+                "inliers of another query count were written");
+    std::filesystem::remove(path);
+}
+
 // Test the fixed results and summary lines: fractions, success and every NA case
 void testFixedResultsOutput() {
     std::vector<image_search::CatalogImage> catalog(4);
@@ -1337,6 +1361,7 @@ int main() {
         testHomographyRansac();
         testReranking();
         testRetrievalResultsOutput();
+        testFinalInliersOutput();
         testQueryResultsOutput();
         testFixedResultsOutput();
         testRunRecordOutput();

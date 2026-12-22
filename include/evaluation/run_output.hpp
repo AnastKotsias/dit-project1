@@ -143,6 +143,16 @@ void write_query_results(const std::filesystem::path& path,
                          const std::vector<QueryVerification>& lightglue,
                          const std::vector<CatalogImage>& catalog);
 
+// inliers TSV: one line per pair, in the order of the results TSV
+// query_id target_id L h11..h33 k0..k(L-1), H maps query to target pixels
+// k: position of a final inlier in the pair's matcher record, from 0
+// invalid H: only query_id target_id 0
+// throws if the query and ranking counts differ or the file cannot be written
+void write_final_inliers(const std::filesystem::path& path,
+                         const std::vector<std::size_t>& queries,
+                         const std::vector<QueryVerification>& verified,
+                         const std::vector<CatalogImage>& catalog);
+
 // run.tsv or prepare.tsv: one "key value" line per entry, in the given order
 // throws if the file cannot be written
 void write_run_record(const std::filesystem::path& path, const RunRecord& record);

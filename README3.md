@@ -261,6 +261,7 @@ within each image.
 | `classic.tsv`, `lg.tsv` | both | pair: `query_id target_id K ms i0 j0 … iK−1 jK−1` |
 | `results-classic.tsv`, `results-lg.tsv` | retrieval | candidate, in final order per query |
 | `results-classic.tsv`, `results-lg.tsv` | fixed | pair, in `pairs.tsv` order |
+| `inliers-classic.tsv`, `inliers-lg.tsv` | both | pair, in the order of the results file |
 | `queries.tsv` | retrieval | query and matcher (`classic`, then `lg`) |
 | `summary-fixed.tsv` | fixed | matcher: `split matcher mean_gt_fraction mean_est_fraction mean_corner_px success_rate` |
 | `run.tsv` | both | setting or stage time: `key value` |
@@ -280,6 +281,11 @@ within each image.
   inliers est_match_fraction valid_H corner_px success match_ms ransac_ms`.
   A pair succeeds when `corner_px < 5`. A stage that did not run, such as
   RANSAC with fewer than 4 matches, has time 0.
+- **Final inliers:** `query_id target_id L h11 … h33 k0 … kL−1`, the estimated
+  `H` (query to target pixels) and the positions of the final inliers in the
+  pair's record of `classic.tsv` or `lg.tsv`, from 0. A pair without a valid
+  `H` has only `query_id target_id 0`. These files feed the figures of the
+  report.
 - **`queries.tsv`:** `query_id matcher candidates recall_C ann_overlap_C
   R5_before R10_before AP10_before R5_after R10_after AP10_after search_ms
   match_ms verify_ms total_ms`. Both matchers get the same `search_ms`.
@@ -355,10 +361,12 @@ verify run -mode retrieval
           ─► python3 neural.py lightglue, all pairs ─► lg.tsv ─────────────── match_ms
           ─► RANSAC per pair and matcher, rerank ──────────────────────────── verify_ms
           ─► results-classic.tsv, results-lg.tsv, queries.tsv, run.tsv
+          ─► inliers-classic.tsv, inliers-lg.tsv
 
 verify run -mode fixed
   (I1, Ij), j = 2..6 ─► pairs.tsv ─► both matchers ─► RANSAC
           ─► H_1_j ─► results-classic.tsv, results-lg.tsv, summary-fixed.tsv, run.tsv
+          ─► inliers-classic.tsv, inliers-lg.tsv
 ```
 
 ### 4.2 Local features
@@ -582,6 +590,7 @@ verify run(args):
             for each of its pairs:
                 if matches >= 4: H, inliers, median <- ransac(matches, tau, T, p, adaptive, seed), timed
             if retrieval: sort by (valid desc, inliers desc, median asc, initial rank asc), timed
+    write inliers-classic.tsv, inliers-lg.tsv: H and final inlier positions of every pair
     if retrieval: write results-classic.tsv, results-lg.tsv, queries.tsv
     else: compare with H_1_j; write results-classic.tsv, results-lg.tsv, summary-fixed.tsv
     write run.tsv

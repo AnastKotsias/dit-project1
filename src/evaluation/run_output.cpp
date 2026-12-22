@@ -4,6 +4,7 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <locale>
 #include <optional>
 #include <sstream>
@@ -305,6 +306,33 @@ void write_query_results(const std::filesystem::path& path,
         const auto& query_id = catalog[queries[q]].id;
         write_query_line(output, query_id, "classic", retrievals[q], classic[q], catalog);
         write_query_line(output, query_id, "lg", retrievals[q], lightglue[q], catalog);
+    }
+    check_write(output, path);
+}
+
+void write_final_inliers(const std::filesystem::path& path,
+                         const std::vector<std::size_t>& queries,
+                         const std::vector<QueryVerification>& verified,
+                         const std::vector<CatalogImage>& catalog) {
+    if(queries.size() != verified.size())
+        throw std::invalid_argument("query and ranking counts differ");
+
+    auto output = open_output(path);
+    // enough digits to read H back exactly
+    output << std::setprecision(std::numeric_limits<double>::max_digits10);
+    for(std::size_t q = 0; q < queries.size(); ++q) {
+        for(const auto& verification : verified[q].ranking) {
+            output << catalog[queries[q]].id << '\t'
+                   << catalog[verification.candidate.database_index].id << '\t'
+                   << final_inlier_count(verification);
+            if(verification.homography.valid) {
+                for(const double value : verification.homography.matrix)
+                    output << '\t' << value;
+                for(const auto position : verification.homography.inlier_indices)
+                    output << '\t' << position;
+            }
+            output << '\n';
+        }
     }
     check_write(output, path);
 }

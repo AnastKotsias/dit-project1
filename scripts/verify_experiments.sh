@@ -48,11 +48,12 @@ IVFFLAT_SWEEP=${IVFFLAT_SWEEP-"kclusters=8,32,64 nprobe=1,2,8"}
 IVFPQ_BASE=${IVFPQ_BASE:-"kclusters=16 nprobe=4 m=16 nbits=8"}
 IVFPQ_SWEEP=${IVFPQ_SWEEP-"kclusters=8,32 nprobe=2,8 m=8,32 nbits=6"}
 
-# frozen after the tune phase, methods separated by ';'
-BOVW_METHODS=${BOVW_METHODS:-"-exact;-lsh -k 4 -L 8 -w 2;-hypercube -k 10 -w 2 -probes 20 -M 2000;\
--ivfflat -kclusters 16 -nprobe 4;-ivfpq -kclusters 16 -nprobe 4 -m 16 -nbits 8"}
-DINO_METHODS=${DINO_METHODS:-"-exact;-lsh -k 4 -L 8 -w 2;-hypercube -k 10 -w 2 -probes 20 -M 2000;\
--ivfflat -kclusters 16 -nprobe 4;-ivfpq -kclusters 16 -nprobe 4 -m 16 -nbits 8"}
+# frozen after the tune phase: highest recall_C among those faster than exact
+# methods separated by ';'
+BOVW_METHODS=${BOVW_METHODS:-"-exact;-lsh -k 6 -L 8 -w 2;-hypercube -k 8 -w 2 -probes 20 -M 2000;\
+-ivfflat -kclusters 16 -nprobe 4;-ivfpq -kclusters 16 -nprobe 4 -m 32 -nbits 8"}
+DINO_METHODS=${DINO_METHODS:-"-exact;-lsh -k 4 -L 8 -w 2;-hypercube -k 10 -w 2 -probes 50 -M 2000;\
+-ivfflat -kclusters 16 -nprobe 4;-ivfpq -kclusters 8 -nprobe 4 -m 16 -nbits 8"}
 # every D with C=50, the other C values on GRID_C_D only
 GRID_D_VALUES=${GRID_D_VALUES-"1000 5000 10000 25000"}
 GRID_C=${GRID_C:-50}
