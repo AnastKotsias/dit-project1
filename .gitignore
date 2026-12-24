@@ -14,6 +14,7 @@ MIRFlickr-25K/
 /results/**/*.log
 __pycache__/
 /report/*
-!/report/report2.pdf
+!/report/Report-2.pdf
+!/report/Report-3.pdf
 /cache/
 /runs/
