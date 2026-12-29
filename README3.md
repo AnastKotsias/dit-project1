@@ -317,6 +317,13 @@ summary-fixed.tsv        validation  lg  0.788048  0.806872  12.002581  0.704348
   `summary-retrieval.csv` and `summary-fixed.csv`: one row per run, matcher and
   query group (all, illumination `i_`, viewpoint `v_`), with the means of
   `queries.tsv` or of the fixed results.
+- [scripts/report_tables.py](scripts/report_tables.py) `[results/project3]
+  [report/generated]` writes the LaTeX tables and pgfplots figures of the
+  report from the two summaries and `prepare.tsv`.
+- [scripts/report_cases.py](scripts/report_cases.py) `[run] [cache]
+  [report/generated] [matcher]` draws one success and one failure of a
+  retrieval run, with their matches and final inliers. It needs Pillow, so it
+  runs with the Python of §1.
 
 ## 3. Source files
 
@@ -532,13 +539,113 @@ by [scripts/collect_results.py](scripts/collect_results.py) in
 1. **Matching** (`matching`, fixed validation pairs). From the base `ρ = 0.8,
    τ = 3, T = 2000, adaptive 1`, one value changed at a time:
    `ρ ∈ {0.7, 0.75, 0.85, 0.9}`, `τ ∈ {1, 2, 5, 8}`, `T ∈ {500, 1000, 5000}`, and
-   `T ∈ {500, 1000, 2000, 5000}` with adaptive 0. The setting with the highest
-   success rate is kept for every later run.
+   `T ∈ {500, 1000, 2000, 5000}` with adaptive 0. The two changes that helped,
+   `τ = 5` and adaptive 0, were then run together for every `T`. The setting
+   with the highest success rate is kept for every later run.
 2. **Indexes** (`tune`, validation, `D = 10000`, `C = 50`, for BoVW and DINO).
-   From a base setting of each method, one option changed at a time.
+   From a base setting of each method, one option changed at a time. For each
+   representation and method, the selected setting has the highest
+   `recall_C` among those with a lower mean search time than the exact search
+   of the same representation; ties go to the higher `ann_overlap_C`, then
+   to the lower search time.
 3. **Grid** (`validation` and `test`). The selected settings for every
    representation and method, `D ∈ {1000, 5000, 10000, 25000}` with `C = 50`,
    and `C ∈ {20, 100}` with `D = 10000`, plus the fixed pairs of the set once.
+
+### 5.1 Selected settings
+
+**Matching and RANSAC:** `ρ = 0.8, τ = 5, T = 5000, p = 0.99, adaptive 0`.
+Success rate on the 115 fixed validation pairs (RANSAC time per pair in ms):
+
+| ρ, τ, T, adaptive | Classic | LightGlue | RANSAC ms (classic / LG) |
+|---|---|---|---|
+| 0.8, 3, 2000, 1 (base) | .626 | .704 | 1.5 / 0.9 |
+| 0.8, 5, 2000, 1 | .678 | .739 | 1.4 / 0.7 |
+| 0.8, 3, 5000, 0 | .696 | .783 | 85.9 / 97.3 |
+| 0.8, 5, 1000, 0 | .739 | .791 | 15.6 / 17.9 |
+| 0.8, 5, 2000, 0 | .730 | .809 | 31.0 / 35.7 |
+| **0.8, 5, 5000, 0** | .730 | **.835** | 78.5 / 89.2 |
+
+`ρ` changes only the classic matcher and moves its rate by at most 3 pairs.
+With adaptive 1 the trial limit stops RANSAC early, so every `T ≥ 1000` gives
+the same result. The selected setting has the highest LightGlue rate; the
+classic rate is one pair below its best (`T = 1000`).
+
+**Indexes** (`recall_C`, mean search ms at `D = 10000`, validation; exact
+search: BoVW 1.25 ms, DINO 1.88 ms):
+
+| Method | BoVW | DINO |
+|---|---|---|
+| LSH | `-k 6 -L 8 -w 2` (.600, 0.68) | `-k 4 -L 8 -w 2` (.948, 1.41) |
+| Hypercube | `-k 8 -w 2 -probes 20 -M 2000` (.557, 0.49) | `-k 10 -w 2 -probes 50 -M 2000` (.809, 0.74) |
+| IVFFlat | `-kclusters 16 -nprobe 4` (.774, 0.94) | `-kclusters 16 -nprobe 4` (.974, 1.44) |
+| IVFPQ | `-kclusters 16 -nprobe 4 -m 32 -nbits 8` (.739, 0.25) | `-kclusters 8 -nprobe 4 -m 16 -nbits 8` (1.000, 0.25) |
+
+They are the defaults `FROZEN_MATCHING`, `BOVW_METHODS` and `DINO_METHODS` of
+[scripts/verify_experiments.sh](scripts/verify_experiments.sh).
+
+### 5.2 Results
+
+- [results/project3/summary-retrieval.csv](results/project3/summary-retrieval.csv):
+  every retrieval run (tune, validation, test), one row per matcher and query
+  group, with its settings, the means of `queries.tsv`, `below_C` and the
+  stage times of `run.tsv`.
+- [results/project3/summary-fixed.csv](results/project3/summary-fixed.csv):
+  every fixed run, the four values of `summary-fixed.tsv` per matcher and
+  group, plus the valid-H rate and the mean times per pair.
+- [results/project3/prepare.tsv](results/project3/prepare.tsv): the
+  `prepare.tsv` of the cache used by all runs.
+- The analysis is in the report, [report/Report-3.pdf](report/Report-3.pdf).
+
+The four systems on test (exact search, `D = 10000`, `C = 50`, means per
+query):
+
+| System | Recall@C | mAP@10 before | mAP@10 after | total ms |
+|---|---|---|---|---|
+| A (BoVW, classic) | .765 | .583 | .748 | 2250 |
+| B (BoVW, LightGlue) | .765 | .583 | .765 | 9855 |
+| C (DINO, classic) | .991 | .957 | .920 | 2226 |
+| D (DINO, LightGlue) | .991 | .957 | .967 | 10293 |
+
+Fixed test pairs (`summary-fixed.tsv`): classic `0.756 0.828 8.04 0.791`,
+LightGlue `0.893 0.930 66.07 0.844` (gt fraction, est fraction, corner px,
+success rate). The mean corner error of LightGlue comes from a few valid but
+wrong homographies of thousands of pixels; the success rate counts them as
+failures.
+
+### 5.3 Cost and memory
+
+`prepare` of the whole cache (25681 images, 24985 distractors, 10,540,485
+points, 4 threads): extraction 363 s, vocabulary 60 s, BoVW 21 s, write 7 s,
+DINO 2288 s, total 2746 s (45:46). A new query costs 138 ms for its SIFT and
+RootSIFT, plus 3 ms for BoVW or 89 ms for DINO.
+
+Peak resident memory: 5.2 GB for `prepare` (`/usr/bin/time -v`), and 1.1 GB
+for the largest run (test, DINO, exact, `D = 25000`, `C = 50`, 275 s), of
+which 0.3 GB for `verify` and 0.8 GB for the LightGlue process that runs
+alongside it.
+
+### 5.4 Reproduction
+
+With the cache of §2 and the Python environment of §1 active:
+
+```bash
+scripts/verify_experiments.sh matching
+# τ = 5 with adaptive 0, for every T
+BASE_MATCHING="0.8 5 2000 1" RHO_VALUES= TAU_VALUES= T_VALUES= \
+    scripts/verify_experiments.sh matching
+scripts/verify_experiments.sh tune
+scripts/verify_experiments.sh validation
+scripts/verify_experiments.sh test
+python3 scripts/collect_results.py runs results/project3
+cp cache/prepare.tsv results/project3/
+python3 scripts/report_tables.py
+~/.venvs/dit3/bin/python scripts/report_cases.py
+```
+
+On the CPU of §1 a retrieval run takes about 5 min with `C = 50` and 9 min
+with `C = 100`, mostly LightGlue and RANSAC: matching 9 min, tune 5 h,
+validation 4 h, test 5 h.
 
 ## 6. Pseudocode
 
