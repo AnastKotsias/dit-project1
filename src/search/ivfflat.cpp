@@ -43,6 +43,7 @@ struct IVFFlatSearch::Impl : DatabaseIndex {
 IVFFlatSearch::IVFFlatSearch(const std::vector<Vector>& db, const std::vector<std::string>& ids, int clusters, int probes, int seed)
     : impl(std::make_shared<Impl>(db, ids, ivfTrainingSample(db, seed), clusters, seed)), probes(checkedProbes(probes)) {}
 
+// coarse centers on the given training vectors
 IVFFlatSearch::IVFFlatSearch(const std::vector<Vector>& db, const std::vector<std::string>& ids, const std::vector<Vector>& training, int clusters, int probes, int seed)
     : impl(std::make_shared<Impl>(db, ids, training, clusters, seed)), probes(checkedProbes(probes)) {}
 

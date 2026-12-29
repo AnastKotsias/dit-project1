@@ -18,14 +18,17 @@ namespace image_search {
 
 namespace {
 
+// a result file, replaced if it exists
 std::ofstream open_output(const std::filesystem::path& path) {
     std::ofstream output(path);
     if(!output)
         throw std::runtime_error("could not open output file: " + path.string());
+    // dot decimals whatever the system locale
     output.imbue(std::locale::classic());
     return output;
 }
 
+// close flushes, so a full disk shows up here
 void check_write(std::ofstream& output, const std::filesystem::path& path) {
     output.close();
     if(!output)
@@ -64,6 +67,7 @@ std::optional<double> est_fraction(const FixedPairResult& result) {
     return static_cast<double>(result.inliers) / static_cast<double>(result.matches);
 }
 
+// corner_px defined and below 5 px
 bool succeeded(const FixedPairResult& result) {
     return result.corner_px && *result.corner_px < kSuccessCornerPx;
 }
@@ -142,18 +146,22 @@ void write_query_line(std::ofstream& output, const std::string& query_id, const 
 
 double ann_overlap(const std::vector<SearchCandidate>& approximate,
                    const std::vector<SearchCandidate>& exact) {
+    // ids of the exact list, O(1) lookups
     std::unordered_set<std::size_t> exact_images;
     for(const auto& candidate : exact)
         exact_images.insert(candidate.database_index);
+    // candidates are distinct, so each common id counts once
     std::size_t common = 0;
     for(const auto& candidate : approximate)
         common += exact_images.count(candidate.database_index);
+    // common ids / size of the exact list
     return static_cast<double>(common) / static_cast<double>(exact.size());
 }
 
 void write_pairs(const std::filesystem::path& path, const std::vector<ImagePair>& pairs,
                  const std::vector<CatalogImage>& catalog) {
     auto output = open_output(path);
+    // query_id target_id rank
     for(const auto& pair : pairs)
         output << catalog[pair.query].id << '\t' << catalog[pair.target].id << '\t' << pair.rank
                << '\n';
@@ -167,12 +175,15 @@ void write_matches(const std::filesystem::path& path, const std::vector<ImagePai
         throw std::invalid_argument("pair and match counts differ");
 
     auto output = open_output(path);
+    // ms with 6 decimals, as neural.py writes lg.tsv
     output << std::fixed << std::setprecision(6);
     for(std::size_t i = 0; i < pairs.size(); ++i) {
         const auto& pair = pairs[i];
         const auto& pair_matches = matches[i];
+        // query_id target_id K ms, only these for K = 0
         output << catalog[pair.query].id << '\t' << catalog[pair.target].id << '\t'
                << pair_matches.matches.size() << '\t' << pair_matches.match_ms;
+        // i0 j0 ... iK-1 jK-1
         for(const auto& match : pair_matches.matches)
             output << '\t' << match.query << '\t' << match.target;
         output << '\n';
@@ -197,6 +208,7 @@ std::vector<PairMatches> read_matches(const std::filesystem::path& path,
         const std::string where = path.string() + " line " + std::to_string(i + 1);
         if(!std::getline(input, line))
             throw std::runtime_error(where + " is missing");
+        // split on TAB only
         std::vector<std::string> fields;
         std::istringstream stream(line);
         for(std::string field; std::getline(stream, field, '\t');)
@@ -224,6 +236,7 @@ std::vector<PairMatches> read_matches(const std::filesystem::path& path,
         }
         matches.push_back(std::move(pair_matches));
     }
+    // exactly one record per pair
     if(std::getline(input, line))
         throw std::runtime_error(path.string() + " has more records than pairs");
     return matches;
@@ -266,6 +279,7 @@ void write_fixed_results(const std::filesystem::path& path,
                          const std::vector<CatalogImage>& catalog) {
     auto output = open_output(path);
     output << std::fixed << std::setprecision(6);
+    // one line per pair, in pairs.tsv order
     for(const auto& result : results) {
         output << catalog[result.query].id << '\t' << catalog[result.target].id << '\t'
                << result.matches << '\t' << result.gt_matches << '\t';
@@ -285,6 +299,7 @@ void write_fixed_summary(const std::filesystem::path& path, const std::string& s
                          const std::vector<FixedPairResult>& lightglue) {
     auto output = open_output(path);
     output << std::fixed << std::setprecision(6);
+    // classic line, then lg line
     write_summary_line(output, split, "classic", classic);
     write_summary_line(output, split, "lg", lightglue);
     check_write(output, path);
@@ -302,6 +317,7 @@ void write_query_results(const std::filesystem::path& path,
 
     auto output = open_output(path);
     output << std::fixed << std::setprecision(6);
+    // two lines per query, even for an empty list
     for(std::size_t q = 0; q < queries.size(); ++q) {
         const auto& query_id = catalog[queries[q]].id;
         write_query_line(output, query_id, "classic", retrievals[q], classic[q], catalog);
@@ -321,13 +337,17 @@ void write_final_inliers(const std::filesystem::path& path,
     // enough digits to read H back exactly
     output << std::setprecision(std::numeric_limits<double>::max_digits10);
     for(std::size_t q = 0; q < queries.size(); ++q) {
+        // same order as the results files
         for(const auto& verification : verified[q].ranking) {
             output << catalog[queries[q]].id << '\t'
                    << catalog[verification.candidate.database_index].id << '\t'
                    << final_inlier_count(verification);
+            // invalid H: only the ids and 0
             if(verification.homography.valid) {
+                // h11 .. h33, row by row
                 for(const double value : verification.homography.matrix)
                     output << '\t' << value;
+                // positions in the matcher record of the pair
                 for(const auto position : verification.homography.inlier_indices)
                     output << '\t' << position;
             }
@@ -338,6 +358,7 @@ void write_final_inliers(const std::filesystem::path& path,
 }
 
 void add_time(RunRecord& record, const std::string& key, double time) {
+    // fixed 6 decimals, never scientific
     std::ostringstream text;
     text.imbue(std::locale::classic());
     text << std::fixed << std::setprecision(6) << time;
@@ -346,6 +367,7 @@ void add_time(RunRecord& record, const std::string& key, double time) {
 
 void write_run_record(const std::filesystem::path& path, const RunRecord& record) {
     auto output = open_output(path);
+    // key value, in insertion order
     for(const auto& [key, value] : record)
         output << key << '\t' << value << '\n';
     check_write(output, path);

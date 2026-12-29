@@ -202,8 +202,10 @@ SearchArgs parse_search_args(const std::vector<std::string>& arguments) {
 
 PrepareArgs parse_prepare_args(const std::vector<std::string>& arguments) {
     PrepareArgs args;
+    // options seen so far, each allowed once
     std::set<std::string> parsed;
 
+    // "-option value" pairs, defaults kept for the missing ones
     for(std::size_t i = 0; i < arguments.size(); ++i) {
         const std::string& option = arguments[i];
         if(parsed.count(option))
@@ -226,6 +228,7 @@ PrepareArgs parse_prepare_args(const std::vector<std::string>& arguments) {
             throw std::invalid_argument("unknown argument " + option);
     }
 
+    // the inputs must exist, -cache is created by prepare
     if(args.hp_path.empty() || args.mir_path.empty() ||
        args.split_file.empty() || args.cache_dir.empty())
         throw std::invalid_argument("missing required arguments (-hp, -mir, -split, -cache)");
@@ -283,10 +286,12 @@ RunArgs parse_run_args(const std::vector<std::string>& arguments) {
         return parse_int(option, required(option));
     };
 
+    // required in both modes
     args.cache_dir = required("-cache");
     args.split_file = required("-split");
     args.set_type = required("-set");
     args.out_dir = required("-out");
+    // optional, the defaults stay when absent
     if(const auto value = take("-mode"))
         args.mode = *value;
     if(const auto value = take("-rho"))
@@ -374,8 +379,10 @@ RunArgs parse_run_args(const std::vector<std::string>& arguments) {
     if(args.mode == "fixed")
         return args;
 
+    // retrieval only: the representation, D and the method options
     if(args.representation != "bovw" && args.representation != "dino")
         throw std::invalid_argument("-repr must be bovw or dino");
+    // the four database sizes of the study
     if(args.distractors != 1000 && args.distractors != 5000 &&
        args.distractors != 10000 && args.distractors != 25000)
         throw std::invalid_argument("-D must be 1000, 5000, 10000, or 25000");

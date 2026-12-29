@@ -60,7 +60,9 @@ LocalFeatureSet extract_sift_features(const std::filesystem::path& image_path,
         result.points.push_back({
             static_cast<double>(keypoints[row].pt.x),
             static_cast<double>(keypoints[row].pt.y)});
+        // scale: keypoint diameter in pixels
         result.scales.push_back(static_cast<double>(keypoints[row].size));
+        // angle: degrees -> radians, as LightGlue expects
         result.orientations.push_back(static_cast<double>(keypoints[row].angle) * CV_PI / 180.0);
         const float* source = descriptors.ptr<float>(static_cast<int>(row));
         std::uint8_t* target = result.descriptors.row(row);

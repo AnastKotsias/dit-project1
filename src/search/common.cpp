@@ -68,11 +68,13 @@ Clustering trainIVFClusters(const std::vector<Vector>& training, const std::vect
     }
 
     // k-means works on a row-major matrix
+    // the training vectors as the rows of one matrix, the input of kmeans
     Matrix<double> rows(training.size(), dim);
     for(std::size_t i = 0; i < training.size(); ++i)
         std::copy(training[i].begin(), training[i].end(), rows.row(i));
 
     // k-means cannot form more clusters than it has points
+    // at most one center per training vector
     const std::size_t k = std::min(static_cast<std::size_t>(requested), training.size());
     const auto centers = image_search::kmeans(rows, k, seed).centers;
 

@@ -20,6 +20,7 @@ void run_python(std::vector<std::string> args) {
 
     // our buffered output before the child's
     std::cout.flush();
+    // the child gets our environment, so an active venv's python3
     pid_t pid;
     if(posix_spawnp(&pid, argv[0], nullptr, nullptr, argv.data(), environ) != 0)
         throw std::runtime_error("cannot launch " + args[0]);

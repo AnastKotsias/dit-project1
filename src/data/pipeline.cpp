@@ -39,6 +39,7 @@ struct ImageVectors {
 
 #ifdef _OPENMP
 int preprocessing_threads() {
+    // OMP_NUM_THREADS, if set, overrides the default of 4
     if(std::getenv("OMP_NUM_THREADS") != nullptr)
         return omp_get_max_threads();
     return std::min(kDefaultPreprocessingThreads, omp_get_max_threads());

@@ -79,6 +79,7 @@ run() {
     local name=$1
     shift
     local out="$RUNS_DIR/$name"
+    # the options common to every run around the given ones
     local command=(./verify run -cache "$CACHE" -split "$SPLIT" "$@" -p "$P" -seed "$SEED"
                    -device "$DEVICE" -out "$out")
     if [[ $DRY_RUN == 1 ]]; then
@@ -94,6 +95,7 @@ run() {
 
     echo "running $name"
     mkdir -p "$out"
+    # verify.log: the command, the output of verify, the wall time
     local start=$SECONDS status=0
     {
         printf '%q ' "${command[@]}"
@@ -101,6 +103,7 @@ run() {
     } > "$out/verify.log"
     "${command[@]}" >> "$out/verify.log" 2>&1 || status=$?
     echo "wall time: $((SECONDS - start)) s" >> "$out/verify.log"
+    # a failed run stops the whole phase
     if (( status != 0 )); then
         echo "error: $name failed with status $status, see $out/verify.log" >&2
         exit "$status"
@@ -146,12 +149,14 @@ retrieval() {
 one_at_a_time() {
     local method=$1 base=$2 sweep=$3 entry key value values option
     local line="-$method"
+    # key=value -> -key value
     for entry in $base; do
         line+=" -${entry%%=*} ${entry#*=}"
     done
     echo "$line"
     for option in $sweep; do
         key=${option%%=*}
+        # "k=2,6" -> key k, values 2 and 6
         IFS=',' read -r -a values <<< "${option#*=}"
         for value in "${values[@]}"; do
             line="-$method"
@@ -169,6 +174,7 @@ one_at_a_time() {
 
 read -r frozen_rho frozen_tau frozen_t frozen_adaptive <<< "$FROZEN_MATCHING"
 
+# matching: fixed validation pairs, base then one value changed at a time
 if [[ $phase == matching ]]; then
     read -r rho tau trials adaptive <<< "$BASE_MATCHING"
     fixed validation "$rho" "$tau" "$trials" "$adaptive"
@@ -177,6 +183,7 @@ if [[ $phase == matching ]]; then
     for value in $T_VALUES; do fixed validation "$rho" "$tau" "$value" "$adaptive"; done
     # T without the adaptive limit, so its effect on time and quality shows
     for value in $FIXED_T_VALUES; do fixed validation "$rho" "$tau" "$value" 0; done
+# tune: exact, then every one-at-a-time setting, for both representations
 elif [[ $phase == tune ]]; then
     configs=("-exact")
     while read -r line; do configs+=("$line"); done < <(
@@ -190,6 +197,7 @@ elif [[ $phase == tune ]]; then
                 "$frozen_rho" "$frozen_tau" "$frozen_t" "$frozen_adaptive"
         done
     done
+# validation, test: the fixed pairs once, then the grid of frozen settings
 else
     fixed "$phase" "$frozen_rho" "$frozen_tau" "$frozen_t" "$frozen_adaptive"
     for repr in bovw dino; do
@@ -200,6 +208,7 @@ else
                 retrieval "$phase" "$repr" "$d" "$GRID_C" "$method" \
                     "$frozen_rho" "$frozen_tau" "$frozen_t" "$frozen_adaptive"
             done
+            # the other C values on one D only
             for c in $GRID_C_VALUES; do
                 retrieval "$phase" "$repr" "$GRID_C_D" "$c" "$method" \
                     "$frozen_rho" "$frozen_tau" "$frozen_t" "$frozen_adaptive"

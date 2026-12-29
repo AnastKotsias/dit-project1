@@ -79,10 +79,13 @@ def same(first, second):
 
 
 def in_group(query_id, prefix):
+    # i_ illumination, v_ viewpoint, "" every query
     return query_id.startswith(prefix)
 
 
 def retrieval_rows(record, run):
+    # one row per matcher and group, the means of queries.tsv
+    # params: the method options, e.g. "kclusters=16 nprobe=4"
     params = " ".join(f"{key}={record[key]}" for key in METHOD_OPTIONS[record["method"]])
     queries = read_rows(run / "queries.tsv", QUERY_FIELDS)
     rows = []
@@ -113,6 +116,7 @@ def fixed_rows(record, run):
         for line in file:
             values = line.rstrip("\n").split("\t")
             summary[values[1]] = values[2:]
+    # one row per matcher and group, the means of results-*.tsv
     rows = []
     for matcher in MATCHERS:
         pairs = read_rows(run / f"results-{matcher}.tsv", PAIR_FIELDS)
@@ -133,6 +137,7 @@ def fixed_rows(record, run):
             row["ransac_ms"] = mean(pair["ransac_ms"] for pair in selected)
             row["lightglue_s"] = record["lightglue_s"]
             row["run_total_s"] = record["total_s"]
+            # the four "all" means must equal the ones verify wrote
             if group == "all":
                 found = [row[key] for key in ["mean_gt_fraction", "mean_est_fraction",
                                               "mean_corner_px", "success_rate"]]
@@ -143,6 +148,7 @@ def fixed_rows(record, run):
 
 
 def write_csv(path, columns, rows):
+    # header line, then one line per row
     with open(path, "w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=columns)
         writer.writeheader()
@@ -162,7 +168,9 @@ def main():
         else:
             fixed += fixed_rows(record, record_path.parent)
 
+    # stable order: set, repr, method, options, D, C, matching, matcher, group
     group_order = {group: i for i, (group, _) in enumerate(GROUPS)}
+    # adaptive 1 before 0 for the same rho, tau, T
     matching_key = lambda row: (float(row["rho"]), float(row["tau"]), int(row["T"]),
                                 -int(row["adaptive"]))
     retrieval.sort(key=lambda row: (

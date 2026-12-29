@@ -81,6 +81,7 @@ CachedImage extract_cached_image(const std::filesystem::path& path, int max_poin
 
     image.root = DescriptorMatrix(kept, kDescriptorSize);
     image.local.reserve(kept * kLocalRowSize);
+    // kept rows stay in SIFT order, strongest first
     std::size_t next = 0;
     for(std::size_t row = 0; row < descriptors.rows; ++row) {
         if(sums[row] == 0)
@@ -89,6 +90,7 @@ CachedImage extract_cached_image(const std::filesystem::path& path, int max_poin
         for(std::size_t column = 0; column < kDescriptorSize; ++column)
             root[column] = static_cast<float>(std::sqrt(
                 static_cast<double>(descriptors.row(row)[column]) / sums[row]));
+        // local.f32 row: x y scale angle r_1..r_128
         image.local.push_back(static_cast<float>(features.points[row][0]));
         image.local.push_back(static_cast<float>(features.points[row][1]));
         image.local.push_back(static_cast<float>(features.scales[row]));
@@ -108,6 +110,7 @@ std::vector<float> encode_bovw(const DescriptorMatrix& root, const DescriptorMat
     double squared = 0.0;
     for(double value : histogram)
         squared += value * value;
+    // norm > 0, every descriptor falls in some word
     const double norm = std::sqrt(squared);
     for(std::size_t word = 0; word < row.size(); ++word)
         row[word] = static_cast<float>(histogram[word] / norm);
@@ -120,6 +123,7 @@ void require_readable(const CatalogEntry& entry, const CachedImage& image) {
         throw std::runtime_error("could not read image " + entry.path.string());
 }
 
+// raw float32 values, no header or separator
 void write_floats(std::ofstream& file, const std::vector<float>& values) {
     file.write(reinterpret_cast<const char*>(values.data()),
                static_cast<std::streamsize>(values.size() * sizeof(float)));
@@ -140,6 +144,7 @@ void write_image(CacheWriter& writer, const CatalogEntry& entry, const CachedIma
     writer.images << entry.id << '\t' << entry.path.string() << '\t' << image.width << '\t'
                   << image.height << '\t' << writer.start << '\t' << count << '\n';
     write_floats(writer.local, image.local);
+    // the next image starts after these m rows
     writer.start += count;
 }
 
@@ -182,6 +187,7 @@ QueryCost new_query_cost(const std::vector<CatalogEntry>& queries, int max_point
         encode_bovw(image.root, vocabulary);
         cost.bovw_ms += 1000.0 * seconds_since(start);
     }
+    // mean per query image
     cost.features_ms /= static_cast<double>(queries.size());
     cost.bovw_ms /= static_cast<double>(queries.size());
     return cost;
@@ -189,7 +195,6 @@ QueryCost new_query_cost(const std::vector<CatalogEntry>& queries, int max_point
 
 }  // namespace
 
-// Prepare the cache for verification including RootSIFT vocabulary and DINO features
 void prepare_verification_cache(const PrepareArgs& args) {
     namespace fs = std::filesystem;
     const auto prepare_start = Clock::now();
@@ -211,9 +216,11 @@ void prepare_verification_cache(const PrepareArgs& args) {
     // every MIRFlickr image in ascending number
     const EvaluationDataset dataset =
         get_evaluation_paths(args.hp_path, args.mir_path, args.split_file, "validation");
+    // distractor id: the MIRFlickr file name
     for(const ImageRecord& record : dataset.distractor_pool)
         catalog.push_back({record.identifier, fs::absolute(record.filepath), true});
 
+    // every file truncated, an old cache is replaced
     CacheWriter writer;
     writer.images.open(cache / "images.tsv", std::ios::trunc);
     writer.local.open(cache / "local.f32", std::ios::binary | std::ios::trunc);
@@ -244,6 +251,7 @@ void prepare_verification_cache(const PrepareArgs& args) {
     const DescriptorMatrix vocabulary =
         compute_visual_vocabulary(training_descriptors, args.vocab_size, args.seed);
     times.vocabulary = seconds_since(stage_start);
+    // V rows of 128 values
     write_floats(vocab_file, vocabulary.data);
 
     // bovw.f32 starts with the training rows
@@ -263,6 +271,7 @@ void prepare_verification_cache(const PrepareArgs& args) {
     for(std::size_t begin = training_count; begin < catalog.size(); begin += kPrepareBatchSize) {
         const std::size_t end = std::min(begin + kPrepareBatchSize, catalog.size());
         std::vector<CachedImage> batch(end - begin);
+        // batch[i - begin] holds catalog image i
         // two loops, so extraction and encoding are timed apart
         stage_start = Clock::now();
         parallel_for_images(begin, end, [&](std::size_t i) {
@@ -286,6 +295,7 @@ void prepare_verification_cache(const PrepareArgs& args) {
             } else {
                 require_readable(catalog[i], image);
             }
+            // the same order in images.tsv, local.f32 and bovw.f32
             write_image(writer, catalog[i], image);
             write_floats(writer.bovw, image.bovw);
         }
@@ -307,6 +317,7 @@ void prepare_verification_cache(const PrepareArgs& args) {
 
     // validation and test queries, timed one at a time
     std::vector<CatalogEntry> queries;
+    // the I1 of every validation and test sequence, 23 + 23
     for(std::size_t i = training_count; i < hpatches_count; ++i)
         if(catalog[i].path.stem() == "1")
             queries.push_back(catalog[i]);
@@ -319,6 +330,7 @@ void prepare_verification_cache(const PrepareArgs& args) {
     times.dino = seconds_since(stage_start);
     times.total = seconds_since(prepare_start);
 
+    // the settings, the counts, then the stage times
     const std::size_t image_count = hpatches_count + distractor_count;
     RunRecord record;
     add_entry(record, "hp", args.hp_path);

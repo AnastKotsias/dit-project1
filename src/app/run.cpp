@@ -56,6 +56,7 @@ SearchIndex build_index(const RunArgs& args,
     if(args.method == "ivfpq")
         return IVFPQSearch(database, ids, training, args.kclusters, args.nprobe, args.subvectors,
                            args.nbits, args.seed);
+    // -exact
     return ExactSearch(database, ids);
 }
 
@@ -66,7 +67,9 @@ std::vector<CandidateSearchResult> search_queries(const SearchIndex& index,
                                                   std::size_t candidate_count) {
     std::vector<CandidateSearchResult> results;
     results.reserve(queries.size());
+    // serial, single-threaded, so search times compare across methods
     for(std::size_t q = 0; q < queries.size(); ++q) {
+        // the call of whichever index the variant holds
         results.push_back(std::visit(
             [&](const auto& method) {
                 return method.candidates(queries[q], query_ids[q], candidate_count);
@@ -85,6 +88,7 @@ CandidateGroups fixed_candidates(const RunImages& images,
         auto& candidates = groups[q];
         candidates.reserve(5);
         for(std::size_t j = 0; j < 5; ++j) {
+            // I(j+2) of query q at database position 5q + j
             const std::size_t target = images.database[q * 5 + j];
             candidates.push_back({target, j, catalog[target].id});
         }
@@ -101,6 +105,7 @@ CandidateGroups retrieval_candidates(const std::vector<CandidateSearchResult>& r
         auto& candidates = groups[q];
         candidates.reserve(results[q].candidates.size());
         for(const auto& result : results[q].candidates) {
+            // the index numbers the database 0..n-1
             const std::size_t target = images.database[result.database_index];
             candidates.push_back({target, result.original_rank, catalog[target].id});
         }
@@ -129,12 +134,14 @@ std::vector<PairMatches> match_classic(
     std::vector<PairMatches> matches;
     matches.reserve(pairs.size());
     for(const auto& pair : pairs) {
+        // read outside the timing, once per image
         const auto& query = load_features(pair.query);
         const auto& target = load_features(pair.target);
         const auto start = std::chrono::steady_clock::now();
         const auto indices = match_rootsift(query.descriptors, target.descriptors, rho);
         const double elapsed_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
+        // one record per pair, in pairs.tsv order
         matches.push_back({indices, elapsed_ms});
     }
     return matches;
@@ -160,6 +167,7 @@ std::vector<QueryVerification> verify_matches(
     const RunImages& images,
     const std::function<const StoredFeatures&(std::size_t)>& load_features,
     const RansacConfig& config, bool rerank) {
+    // the matches of all queries in one list, query by query
     std::size_t pair_index = 0;
     std::size_t valid_homographies = 0;
     double total_verify_ms = 0.0;
@@ -176,6 +184,7 @@ std::vector<QueryVerification> verify_matches(
             CandidateVerification verification;
             verification.candidate = candidate;
             verification.match_count = pair_matches.matches.size();
+            // match_ms of the query sums its pairs
             verified[q].match_ms += pair_matches.match_ms;
             // fewer than 4 matches: RANSAC skipped, invalid H, ransac_ms 0
             if(correspondences.size() >= 4) {
@@ -189,6 +198,7 @@ std::vector<QueryVerification> verify_matches(
             ranking.push_back(std::move(verification));
             ++pair_index;
         }
+        // fixed pairs keep their order
         if(rerank) {
             // the final sort counts in verify_ms
             const auto start = std::chrono::steady_clock::now();
@@ -228,8 +238,10 @@ std::vector<FixedPairResult> evaluate_fixed_pairs(
             result.query = pair.query;
             result.target = pair.target;
             result.matches = verification.match_count;
+            // matches with error < tau under H_GT, for any H
             result.gt_matches = ground_truth_match_count(ground_truth, correspondences, tau);
             result.valid = verification.homography.valid;
+            // 0 for an invalid H
             result.inliers = final_inlier_count(verification);
             // corners of I1 under both homographies
             if(result.valid)
@@ -243,6 +255,7 @@ std::vector<FixedPairResult> evaluate_fixed_pairs(
         }
     }
 
+    // success: corner error below 5 px
     std::size_t successes = 0;
     for(const auto& result : results)
         successes += result.corner_px && *result.corner_px < kSuccessCornerPx ? 1 : 0;
@@ -350,6 +363,7 @@ void run_verification(const RunArgs& args) {
         throw std::runtime_error(std::string(kNeuralScript) + " not found in the current directory");
     const std::filesystem::path cache(args.cache_dir);
     auto stage_start = Clock::now();
+    // every cache image: id, path, size, local.f32 rows
     const auto catalog = read_catalog(cache);
 
     // fixed mode has no distractors
@@ -399,7 +413,9 @@ void run_verification(const RunArgs& args) {
         database_ids.reserve(images.database.size());
         for(const auto index : images.database)
             database_ids.push_back(catalog[index].id);
+        // database: 115 HPatches images, then the distractors
         const auto database = rows_of(vectors, images.database);
+        // training: the 420 images of the training sequences
         const auto training = rows_of(vectors, images.training);
         stage_start = Clock::now();
         const SearchIndex index = build_index(args, database, database_ids, training);
@@ -415,6 +431,7 @@ void run_verification(const RunArgs& args) {
         const auto results = search_queries(index, queries, query_ids, args.candidate_count);
         times.search = seconds_since(stage_start);
 
+        // below_c: queries that got fewer than C candidates
         retrievals.resize(results.size());
         for(std::size_t q = 0; q < results.size(); ++q) {
             retrievals[q].search_ms = results[q].query_time_ms;
@@ -435,11 +452,13 @@ void run_verification(const RunArgs& args) {
         groups = retrieval_candidates(results, images, catalog);
     }
 
+    // the same pairs for both matchers
     const auto pairs = image_pairs(groups, images);
     stage_start = Clock::now();
     write_pairs(out / "pairs.tsv", pairs, catalog);
     times.write += seconds_since(stage_start);
 
+    // means of the search over the queries, on stdout only
     if(args.mode == "retrieval" && !images.queries.empty()) {
         double search_ms = 0.0;
         double overlap = 0.0;
@@ -452,6 +471,7 @@ void run_verification(const RunArgs& args) {
                   << " candidates, mean ann overlap " << overlap / retrievals.size() << '\n';
     }
 
+    // points and RootSIFT, read on first use
     LocalFeatureFile local_file(cache / "local.f32");
     std::unordered_map<std::size_t, StoredFeatures> feature_cache;
     // each image read once, its read time counted in times.read
@@ -467,6 +487,7 @@ void run_verification(const RunArgs& args) {
     };
 
     const std::filesystem::path classic_path = out / "classic.tsv";
+    // classic matcher on every pair, written to classic.tsv
     const auto computed_matches = match_classic(pairs, load_features, args.rho);
     for(const auto& pair_matches : computed_matches)
         times.classic_match += pair_matches.match_ms / 1000.0;
@@ -475,6 +496,7 @@ void run_verification(const RunArgs& args) {
     times.write += seconds_since(stage_start);
 
     const std::filesystem::path lightglue_path = out / "lg.tsv";
+    // one python3 process for the whole pair list, lg.tsv when it ends
     stage_start = Clock::now();
     run_python({"python3", kNeuralScript, "lightglue", "--cache", args.cache_dir,
                 "--device", args.device, "--pairs", (out / "pairs.tsv").string(),
@@ -489,6 +511,7 @@ void run_verification(const RunArgs& args) {
 
     const bool retrieval = args.mode == "retrieval";
     stage_start = Clock::now();
+    // RANSAC on both, rerank only in retrieval
     const auto classic_verified =
         verify_matches(groups, classic_matches, images, load_features, args.ransac, retrieval);
     const auto lightglue_verified =
@@ -525,6 +548,7 @@ void run_verification(const RunArgs& args) {
                             lightglue_pairs);
         times.write += seconds_since(stage_start);
     }
+    // wall time of the whole run, run.tsv excluded
     times.total = seconds_since(run_start);
     auto record = run_settings(args, images.distractor_count);
     add_stage_times(record, times, retrieval);

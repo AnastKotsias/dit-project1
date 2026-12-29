@@ -72,6 +72,7 @@ def d_math(d):
 
 
 def seconds(row, field="total_ms"):
+    # ms of the summary -> s with 2 decimals
     return f"{number(row, field) / 1000:.2f}"
 
 
@@ -97,11 +98,13 @@ def load_record(path):
 
 
 def write(out_dir, name, lines):
+    # one generated file, \input by the report
     (out_dir / name).write_text("\n".join(lines) + "\n")
     print(f"wrote {out_dir / name}")
 
 
 def retrieval(table, repr_, method, d, c, matcher, group="all"):
+    # the summary row of one test run, matcher and group
     return table[(SET, repr_, method, d, c, matcher, group)]
 
 
@@ -120,6 +123,7 @@ def systems_table(table, prepare, out_dir):
              "$T_{\\mathrm{new}}$ (s) \\\\", "\\midrule"]
     for name, repr_, matcher in SYSTEMS:
         row = retrieval(table, repr_, "exact", MAIN_D, MAIN_C, matcher)
+        # a new query: SIFT and RootSIFT, then BoVW or DINO
         representation_ms = float(prepare["query_bovw_ms" if repr_ == "bovw" else "query_dino_ms"])
         feature_ms = float(prepare["query_features_ms"]) + representation_ms
         new_s = (feature_ms + number(row, "total_ms")) / 1000
@@ -198,8 +202,11 @@ def candidates_table(table, out_dir):
 def fixed_table(fixed, frozen, out_dir):
     # the 115 fixed pairs, both matchers, frozen matching setting
     rho, tau, t, adaptive = frozen
+    # adaptive 0: every RANSAC run makes all T trials
+    limit = "σταθερό" if adaptive == "0" else "προσαρμοστικό"
     lines = ["\\begin{table}[t]", "\\centering",
-             f"\\caption{{Τα 115 ζεύγη $(I_1,I_j)$ ($\\rho={rho}$, $\\tau={tau}$, $T={t}$). "
+             f"\\caption{{Τα 115 ζεύγη $(I_1,I_j)$ ($\\rho={rho}$, $\\tau={tau}$, $T={t}$, "
+             f"{limit} όριο δοκιμών). "
              "Gt, Est: μέσα κλάσματα των matches που συμφωνούν με την $H_{GT}$ και την εκτιμημένη $H$. "
              "CE: μέσο corner error (px). Succ: ποσοστό επιτυχίας ($<5$ px). "
              "Valid: ποσοστό έγκυρων $H$. $T_m$, $T_r$: χρόνοι ανά ζεύγος (ms).}",
@@ -288,6 +295,7 @@ def matching_table(fixed, frozen, out_dir):
              "\\cmidrule(lr){5-7}\\cmidrule(lr){8-10}",
              "$\\rho$ & $\\tau$ & $T$ & Ad. & Succ & CE & $T_r$ & Succ & CE & $T_r$ \\\\",
              "\\midrule"]
+    # the base appears in several sweeps, listed once
     seen = set()
     for config in SWEEPS:
         if config in seen:
@@ -298,6 +306,7 @@ def matching_table(fixed, frozen, out_dir):
             row = fixed[("validation", *config, matcher, "all")]
             cells += [fmt(number(row, "success_rate")), pixels(number(row, "mean_corner_px")),
                       f"{number(row, 'ransac_ms'):.1f}"]
+        # the selected setting in bold
         if config == frozen:
             cells = [f"\\textbf{{{cell}}}" for cell in cells]
         lines.append(" & ".join(cells) + " \\\\")
@@ -342,6 +351,7 @@ def distractors_figure(table, out_dir):
              "  legend style={font=\\scriptsize, at={(0.5,1.04)}, anchor=south}, legend columns=4,",
              "  every axis plot/.append style={thick}]"]
 
+    # x: the distractors actually used, 24985 at D = 25000
     def coordinates(repr_, matcher, field):
         rows = [retrieval(table, repr_, "exact", d, MAIN_C, matcher) for d in D_VALUES]
         return " ".join(f"({row['distractors']},{number(row, field):.4f})" for row in rows)
@@ -350,6 +360,7 @@ def distractors_figure(table, out_dir):
         lines.append(f"\\addplot[{SYSTEM_STYLES[name]}] coordinates "
                      f"{{{coordinates(repr_, matcher, 'mAP10_after')}}};")
         lines.append(f"\\addlegendentry{{{name}}}")
+    # before the reranking both matchers share one list, so one line per representation
     for repr_ in REPRS:
         lines.append(f"\\addplot[{REPR_COLORS[repr_]}, dashed, forget plot] coordinates "
                      f"{{{coordinates(repr_, 'classic', 'mAP10_before')}}};")
